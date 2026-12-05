@@ -22,18 +22,26 @@ async function openNav(page: Page) {
   }
 }
 
-/// Assert every visible `<button>` on screen has a computed accessible name
-/// containing at least one ASCII letter or digit (catching empty buttons and
-/// raw symbol-only buttons like "✕", "✎", "↓", "↗", "🗑").
+// Assert every visible `<button>` on screen has a computed accessible name
+// containing at least one ASCII letter or digit (catching empty buttons and
+// raw symbol-only buttons like "✕", "✎", "↓", "↗", "🗑").
 async function expectAllVisibleButtonsNamed(page: Page, surface: string) {
   const buttons = page.locator("button:visible");
   const count = await buttons.count();
   expect(count, `${surface}: expected visible buttons`).toBeGreaterThan(0);
   for (let i = 0; i < count; i++) {
     const btn = buttons.nth(i);
+    const meta = await btn
+      .evaluate((el) => {
+        const tid = el.getAttribute("data-testid") || "";
+        const cls = el.className || "";
+        const txt = (el.textContent || "").trim().slice(0, 40);
+        return `testid="${tid}" class="${cls}" text="${txt}"`;
+      })
+      .catch(() => `index=${i}`);
     await expect(
       btn,
-      `${surface}: button #${i} must have a word-bearing accessible name (not symbol-only or empty)`,
+      `${surface}: button #${i} (${meta}) must have a word-bearing accessible name`,
     ).toHaveAccessibleName(/[A-Za-z0-9]/);
   }
 }
@@ -45,11 +53,16 @@ test.describe("Button accessible names (freenet/mail#388)", () => {
     await page.goto("/");
     await waitForApp(page);
 
+    // Wait for both identity rows and contact rows before auditing the pre-login screen.
+    const row = page.locator('[data-testid="fm-id-row"][data-alias="address1"]');
+    await expect(row).toBeVisible();
+    const contactRemove = page.locator('[data-testid="contact-remove"]').first();
+    await expect(contactRemove).toBeVisible();
+
     // Every visible button on the pre-login identities & contacts screen is named.
     await expectAllVisibleButtonsNamed(page, "identities and contacts");
 
     // Identity row icon buttons identify the identity they act on.
-    const row = page.locator('[data-testid="fm-id-row"][data-alias="address1"]');
     await expect(row.locator('[data-testid="fm-id-rename"]')).toHaveAccessibleName("Rename address1");
     await expect(row.locator('[data-testid="fm-id-backup"]')).toHaveAccessibleName(
       "Back up address1's recovery key",
@@ -60,17 +73,16 @@ test.describe("Button accessible names (freenet/mail#388)", () => {
     await expect(row.locator('[data-testid="fm-id-delete"]')).toHaveAccessibleName("Delete address1");
 
     // Contacts section: delete-contact button announces "Remove contact <alias>", not "✕" / Symbol 2715.
-    const contactRemove = page.locator('[data-testid="contact-remove"]').first();
-    await expect(contactRemove).toBeVisible();
     await expect(contactRemove).toHaveAccessibleName(/^Remove contact .+/);
 
-    // Backup key modal close button.
+    // Backup key modal close button (use synthetic click on .modal-x because
+    // mobile-chrome stacks pre-login rows behind the modal header; see email-app.spec.ts).
     await row.locator('[data-testid="fm-id-backup"]').click();
     const backupModal = page.locator('[data-testid="fm-backup-modal"]');
     await expect(backupModal).toBeVisible();
     await expect(backupModal.locator(".modal-x")).toHaveAccessibleName("Close dialog");
     await expectAllVisibleButtonsNamed(page, "backup key modal");
-    await backupModal.locator(".modal-x").click();
+    await backupModal.locator(".modal-x").dispatchEvent("click");
     await expect(backupModal).toHaveCount(0);
 
     // Share address modal close button.
@@ -79,7 +91,7 @@ test.describe("Button accessible names (freenet/mail#388)", () => {
     await expect(shareModal).toBeVisible();
     await expect(shareModal.locator(".modal-x")).toHaveAccessibleName("Close dialog");
     await expectAllVisibleButtonsNamed(page, "share modal");
-    await shareModal.locator(".modal-x").click();
+    await shareModal.locator(".modal-x").dispatchEvent("click");
     await expect(shareModal).toHaveCount(0);
 
     // Import contact modal close button, then import an unverified contact to exercise VerifyContactModal.
@@ -104,11 +116,11 @@ test.describe("Button accessible names (freenet/mail#388)", () => {
     await expect(verifyModal).toBeVisible({ timeout: 5_000 });
     await expect(verifyModal.locator(".modal-x")).toHaveAccessibleName("Close dialog");
     await expectAllVisibleButtonsNamed(page, "verify contact modal");
-    await verifyModal.locator(".modal-x").click();
+    await verifyModal.locator(".modal-x").dispatchEvent("click");
     await expect(verifyModal).toHaveCount(0);
   });
 
-  test("mailbox topbar, compose sheet close button, and all settings switches have accessible names", async ({
+  test("mailbox topbar, compose sheet close button, and all settings tabs and switches have accessible names", async ({
     page,
   }) => {
     await page.goto("/");
@@ -130,28 +142,35 @@ test.describe("Button accessible names (freenet/mail#388)", () => {
     await sheet.locator(".sheet-x").click();
     await expect(sheet).toHaveCount(0);
 
-    // Settings screens: every role="switch" button has its setting label as accessible name.
+    // Settings screens: visit all 8 tabs and assert every role="switch" button
+    // and every visible button has a word-bearing accessible name.
     await page.locator('[data-testid="fm-settings-btn"]').click();
     await expect(page.locator(".fm-set-nav")).toBeVisible();
 
     const tabs: Array<[string, string[]]> = [
-      ["Account", ["Append signature to new messages"]],
-      ["Privacy", ["Require known key to send", "Hide unsigned messages"]],
-      ["Anti-flood", ["Accept verified senders without tokens"]],
-      ["Inbox", ["Show drafts in Inbox", "Hold messages with unknown keys"]],
-      ["Appearance", ["Subjects in serif", "Group messages into threads"]],
-      ["Advanced & Diagnostics", ["Use custom relay"]],
+      ["account", ["Append signature to new messages"]],
+      ["privacy", ["Require known key to send", "Hide unsigned messages"]],
+      ["aft", ["Accept verified senders without tokens"]],
+      ["inbox", ["Show drafts in Inbox", "Hold messages with unknown keys"]],
+      ["contacts", []],
+      ["address", []],
+      ["appearance", ["Subjects in serif", "Group messages into threads"]],
+      ["advanced", ["Use custom relay"]],
     ];
 
-    for (const [tabName, expectedSwitches] of tabs) {
-      await page.locator(".fm-set-nav").getByRole("button", { name: tabName }).click();
-      await expectAllVisibleButtonsNamed(page, `settings:${tabName}`);
+    for (const [slug, expectedSwitches] of tabs) {
+      const navItem = page.locator(
+        `[data-testid="fm-settings-nav-item"][data-screen="${slug}"]`,
+      );
+      await navItem.click();
+      await expect(navItem).toHaveClass(/is-active/);
       for (const switchName of expectedSwitches) {
         await expect(
           page.getByRole("switch", { name: switchName, exact: true }),
-          `settings:${tabName} switch "${switchName}"`,
+          `settings:${slug} switch "${switchName}"`,
         ).toBeVisible();
       }
+      await expectAllVisibleButtonsNamed(page, `settings:${slug}`);
     }
   });
 });

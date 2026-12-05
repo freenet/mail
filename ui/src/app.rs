@@ -3526,6 +3526,7 @@ fn Topbar() -> Element {
     rsx! {
         div { class: "topbar",
             button {
+                r#type: "button",
                 class: "fm-hamburger",
                 "data-testid": testid::FM_HAMBURGER,
                 "aria-label": "Menu",
@@ -3533,7 +3534,7 @@ fn Topbar() -> Element {
                     let v = drawer_open();
                     drawer_open.set(!v);
                 },
-                "\u{2630}"
+                span { "aria-hidden": "true", "\u{2630}" }
             }
             div { class: "brand",
                 {brand_logo()}
@@ -3556,6 +3557,7 @@ fn Topbar() -> Element {
             }
             div { class: "topbar-right",
                 button {
+                    r#type: "button",
                     class: "fm-icon-btn fm-set-icon",
                     "aria-label": "Settings",
                     title: "Settings",
@@ -3568,7 +3570,7 @@ fn Topbar() -> Element {
                             sel.open_settings(menu::SettingsScreen::Account);
                         }
                     },
-                    "⚙"
+                    span { "aria-hidden": "true", "⚙" }
                 }
                 div { class: "avatar", "data-testid": testid::FM_AVATAR, "{alias_initial}" }
             }

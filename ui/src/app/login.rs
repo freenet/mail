@@ -1141,7 +1141,7 @@ pub(super) fn Identities() -> Element {
                         button {
                             r#type: "button",
                             class: "icon-btn",
-                            title: "Rename this identity",
+                            title: format!("Rename {alias}"),
                             "aria-label": format!("Rename {alias}"),
                             "data-testid": testid::FM_ID_RENAME,
                             onclick: {
@@ -1156,7 +1156,7 @@ pub(super) fn Identities() -> Element {
                         button {
                             r#type: "button",
                             class: "icon-btn",
-                            title: "Back up this identity's recovery key",
+                            title: format!("Back up {alias}'s recovery key"),
                             "aria-label": format!("Back up {alias}'s recovery key"),
                             "data-testid": testid::FM_ID_BACKUP,
                             onclick: move |_| {
@@ -1168,7 +1168,7 @@ pub(super) fn Identities() -> Element {
                         button {
                             r#type: "button",
                             class: "icon-btn",
-                            title: "Share your address with someone",
+                            title: format!("Share {alias}'s address"),
                             "aria-label": format!("Share {alias}'s address"),
                             "data-testid": testid::FM_ID_SHARE,
                             onclick: move |_| {
@@ -1183,7 +1183,7 @@ pub(super) fn Identities() -> Element {
                         button {
                             r#type: "button",
                             class: "icon-btn",
-                            title: "Delete this identity from this device",
+                            title: format!("Delete {alias}"),
                             "aria-label": format!("Delete {alias}"),
                             "data-testid": testid::FM_ID_DELETE,
                             onclick: move |_| {
@@ -1470,7 +1470,7 @@ fn BackupKeyModal(
                     button {
                         r#type: "button",
                         class: "modal-x",
-                        title: "Close",
+                        title: "Close dialog",
                         "aria-label": "Close dialog",
                         onclick: move |_| on_close.call(()),
                         span { "aria-hidden": "true", "✕" }
@@ -2377,7 +2377,7 @@ pub(super) fn ShareContactModal() -> Element {
                     button {
                         r#type: "button",
                         class: "modal-x",
-                        title: "Close",
+                        title: "Close dialog",
                         "aria-label": "Close dialog",
                         onclick: close,
                         span { "aria-hidden": "true", "✕" }
@@ -2771,7 +2771,7 @@ pub(super) fn ImportContactForm() -> Element {
                     button {
                         r#type: "button",
                         class: "modal-x",
-                        title: "Close",
+                        title: "Close dialog",
                         "aria-label": "Close dialog",
                         onclick: cancel,
                         span { "aria-hidden": "true", "✕" }
@@ -2995,7 +2995,7 @@ fn VerifyContactModal() -> Element {
                     button {
                         r#type: "button",
                         class: "modal-x",
-                        title: "Close",
+                        title: "Close dialog",
                         "aria-label": "Close dialog",
                         onclick: close,
                         span { "aria-hidden": "true", "✕" }
@@ -3163,7 +3163,7 @@ fn ContactsSection() -> Element {
                                 button {
                                     r#type: "button",
                                     class: "icon-btn danger",
-                                    title: "Remove contact",
+                                    title: remove_contact_label(&del_alias),
                                     "aria-label": remove_contact_label(&del_alias),
                                     "data-testid": "contact-remove",
                                     onclick: move |_| {
@@ -3195,8 +3195,19 @@ fn remove_contact_label(alias: &str) -> String {
 mod tests {
     use super::{
         DOWNLOAD_GAP_MS, ImportContact, backup_filename, backup_stamp_after_create,
-        download_wait_ms, persisted_suggested_alias, sanitize_filename_stem,
+        download_wait_ms, persisted_suggested_alias, remove_contact_label, sanitize_filename_stem,
     };
+
+    #[test]
+    fn remove_contact_label_includes_trimmed_alias_and_falls_back_when_blank() {
+        assert_eq!(remove_contact_label("Alice"), "Remove contact Alice");
+        assert_eq!(
+            remove_contact_label("  Bob (work)  "),
+            "Remove contact Bob (work)"
+        );
+        assert_eq!(remove_contact_label(""), "Remove contact");
+        assert_eq!(remove_contact_label("   \t\n "), "Remove contact");
+    }
 
     /// Review #349 round 2: the gateway shell drops a download within 2s of
     /// the previous one, app-wide, so the gap is one rule for every caller.

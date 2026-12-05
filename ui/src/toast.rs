@@ -304,10 +304,11 @@ pub(crate) fn ToastView() -> Element {
                             span { class: "pulse-dot" }
                             span { class: "toast-msg", "{msg}" }
                             button {
+                                r#type: "button",
                                 class: "toast-dismiss",
                                 "aria-label": "Dismiss",
                                 onclick: move |_| dismiss_toast(id),
-                                "✕"
+                                span { "aria-hidden": "true", "✕" }
                             }
                         }
                     }
