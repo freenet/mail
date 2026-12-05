@@ -117,7 +117,7 @@ pub(crate) fn SettingsShell() -> Element {
                 button {
                     r#type: "button",
                     class: "fm-set-ident",
-                    style: "background: none; border: 0; font: inherit; color: inherit; text-align: left; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer;",
+                    style: "background: none; border: 0; box-shadow: none; margin: 0; font: inherit; color: inherit; text-align: left; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer;",
                     "data-testid": "fm-settings-ident-switcher",
                     "aria-haspopup": "listbox",
                     "aria-expanded": "{switcher_open()}",
@@ -136,6 +136,7 @@ pub(crate) fn SettingsShell() -> Element {
                     div {
                         class: "fm-set-ident-pop",
                         role: "listbox",
+                        "aria-label": "Switch identity",
                         style: "border: 1px solid var(--line); border-radius: 10px; background: var(--bg-card); box-shadow: 0 8px 24px rgba(0,0,0,0.08); margin: 4px 0 12px; overflow: hidden;",
                         for (uid, row_alias, fp) in switcher_rows.iter() {
                             {

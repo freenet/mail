@@ -6657,7 +6657,7 @@ fn ComposeSheet() -> Element {
                                 role: "combobox",
                                 aria_autocomplete: "list",
                                 aria_expanded: "{has_suggestions}",
-                                "aria-controls": "fm-compose-autocomplete-list",
+                                "aria-controls": if has_suggestions { Some("fm-compose-autocomplete-list") } else { None },
                                 "aria-activedescendant": active_descendant,
                                 oninput: move |ev| {
                                     to.set(ev.value());
@@ -6674,6 +6674,7 @@ fn ComposeSheet() -> Element {
                                     // otherwise let the event bubble to parent handlers.
                                     if ev.key() == Key::Escape && *ac_open.read() && len > 0 {
                                         ev.prevent_default();
+                                        ev.stop_propagation();
                                         ac_open.set(false);
                                         ac_highlighted.set(-1);
                                         return;
@@ -6737,6 +6738,7 @@ fn ComposeSheet() -> Element {
                                     id: "fm-compose-autocomplete-list",
                                     class: "compose-autocomplete",
                                     role: "listbox",
+                                    "aria-label": "Suggested recipients",
                                     "data-testid": testid::FM_COMPOSE_AUTOCOMPLETE,
                                     for (idx, contact) in suggestions.iter().enumerate() {
                                         {

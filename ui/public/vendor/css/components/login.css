@@ -59,6 +59,17 @@
     button { font-family: inherit; cursor: default; border: 0; }
     input, textarea, select { font-family: inherit; }
 
+    button:focus-visible,
+    a:focus-visible,
+    input:focus-visible,
+    textarea:focus-visible,
+    select:focus-visible,
+    summary:focus-visible,
+    [tabindex]:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
     .verify-check:has(:focus-visible) {
       outline: 2px solid var(--accent);
       outline-offset: 2px;

@@ -110,6 +110,7 @@
     select { font-family: inherit; }
 
     button:focus-visible,
+    a:focus-visible,
     input:focus-visible,
     textarea:focus-visible,
     select:focus-visible,

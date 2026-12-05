@@ -723,6 +723,7 @@
     .copy-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 
     .verify-check {
+      position: relative;
       display: flex; gap: 14px; align-items: flex-start;
       background: var(--bg-card); border: 1.5px solid var(--line); border-radius: 10px;
       padding: 16px 18px; cursor: default;
@@ -730,11 +731,29 @@
       margin: 14px 0 6px;
     }
     .verify-check:hover { border-color: var(--c3); }
+    .verify-check:has(:focus-visible) {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
     .verify-check.checked {
       border-color: var(--trust);
       background: var(--trust-bg);
     }
-    .verify-check input { appearance: none; display: none; }
+    .verify-check input {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    .fm-set-ident-pop button[role="option"]:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
     .verify-box {
       width: 22px; height: 22px; border-radius: 6px;
       border: 1.5px solid var(--c3); background: var(--bg-card); flex: 0 0 22px;
