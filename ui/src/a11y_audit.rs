@@ -80,9 +80,8 @@ const AUDITED_UI_SOURCES: &[(&str, &str)] = &[
     ("ui/src/v2/send.rs", include_str!("v2/send.rs")),
 ];
 
-/// Non-UI modules declared in `ui/src/lib.rs` (logic, crypto, networking, tests).
+/// Non-UI modules declared in `ui/src/lib.rs` (logic, crypto, networking).
 const NON_RSX_LIB_MODULES: &[&str] = &[
-    "a11y_audit",
     "address",
     "aft",
     "api",
@@ -98,13 +97,12 @@ const NON_RSX_LIB_MODULES: &[&str] = &[
     "migration",
     "pending_saves",
     "rng",
-    "test_util",
     "testid",
     "v2",
 ];
 
 /// Non-UI modules declared in `ui/src/v2/mod.rs`.
-const NON_RSX_V2_MODULES: &[&str] = &["contacts", "flows", "net", "owner", "queue"];
+const NON_RSX_V2_MODULES: &[&str] = &["contacts", "net", "owner", "queue"];
 
 fn lex_raw_string(bytes: &[u8], start: usize, line: &mut usize) -> Option<(String, usize)> {
     let mut j = start;
@@ -682,6 +680,10 @@ fn aria_name_value_is_valid(val: &[Token], is_labelledby: bool) -> bool {
         val
     };
     let val = unwrap_grouped(val);
+    let tail = tail_expression(val);
+    if tail.len() != val.len() {
+        return aria_name_value_is_valid(tail, is_labelledby);
+    }
     if val.is_empty() || is_known_empty_or_none_expr(val) {
         return false;
     }
@@ -732,6 +734,12 @@ fn aria_name_value_is_valid(val: &[Token], is_labelledby: bool) -> bool {
         });
         return ok && end == val.len();
     }
+    // Conditional `match ... { pat => val, ... }`: require every arm valid.
+    if matches!(&val[0].kind, TokenKind::Ident(kw) if kw == "match") {
+        let (ok, end) =
+            eval_match_expr_with(val, 0, |arm| aria_name_value_is_valid(arm, is_labelledby));
+        return ok && end == val.len();
+    }
     // `cond.then_some(...)` / `cond.then(...)` can produce `None`.
     if val
         .iter()
@@ -739,7 +747,7 @@ fn aria_name_value_is_valid(val: &[Token], is_labelledby: bool) -> bool {
     {
         return false;
     }
-    // `format!("...", ...)` with a symbol-only literal format string and no placeholders.
+    // `format!("...")` or `format!("...",)` with a single symbol-only literal format string.
     if val.len() >= 4
         && matches!(&val[0].kind, TokenKind::Ident(f) if f == "format")
         && matches!(val[1].kind, TokenKind::Other('!'))
@@ -747,8 +755,9 @@ fn aria_name_value_is_valid(val: &[Token], is_labelledby: bool) -> bool {
         && find_matching_paren(val, 2) == Some(val.len() - 1)
         && let TokenKind::Str { value, raw } = &val[3].kind
     {
-        // Only reject when there is a single literal argument with no text/placeholders.
-        if val.len() == 5 {
+        let single_arg =
+            val.len() == 5 || (val.len() == 6 && matches!(val[4].kind, TokenKind::Comma));
+        if single_arg {
             return if is_labelledby {
                 !decode_str(value, *raw).trim().is_empty()
             } else {
@@ -1080,10 +1089,16 @@ fn scan_match_arm_body(arms: &[Token], body_start: usize) -> Option<(usize, usiz
     Some((m, next))
 }
 
-/// Evaluate a `match expr { pat => body, ... }` expression.
-/// Inspects only the arm body after `=>` (never pattern strings before `=>`)
-/// and requires at least one arm with every arm rendering accessible text.
 fn eval_match_expr(tokens: &[Token], start: usize) -> (bool, usize) {
+    eval_match_expr_with(tokens, start, eval_rust_value_expr)
+}
+
+/// Evaluate a `match expr { pat => body, ... }` expression using `eval_arm` on
+/// each arm body after `=>` (never inspecting pattern strings before `=>`).
+fn eval_match_expr_with<F>(tokens: &[Token], start: usize, mut eval_arm: F) -> (bool, usize)
+where
+    F: FnMut(&[Token]) -> bool,
+{
     let mut paren_depth = 0usize;
     let mut bracket_depth = 0usize;
     let mut j = start + 1;
@@ -1136,7 +1151,7 @@ fn eval_match_expr(tokens: &[Token], start: usize) -> (bool, usize) {
         };
 
         arm_count += 1;
-        if !eval_rust_value_expr(&arms[body_start..body_end]) {
+        if !eval_arm(&arms[body_start..body_end]) {
             all_ok = false;
         }
         k = next_k;
@@ -1489,9 +1504,11 @@ fn strip_cfg_test_items(tokens: &[Token]) -> Vec<Token> {
             }
             // Skip through the annotated item's balanced `{ ... }`, top-level `;`,
             // or top-level `,` (for struct fields / enum variants / match arms),
-            // never crossing an enclosing `}` or `)`.
+            // tracking `()`, `[]`, and `<...>` generics so `fn f<A, B>() {}` does
+            // not stop early at the generic comma.
             let mut paren_depth = 0usize;
             let mut bracket_depth = 0usize;
+            let mut angle_depth = 0usize;
             while j < tokens.len() {
                 match tokens[j].kind {
                     TokenKind::LParen => paren_depth += 1,
@@ -1503,11 +1520,19 @@ fn strip_cfg_test_items(tokens: &[Token]) -> Vec<Token> {
                     }
                     TokenKind::LBracket => bracket_depth += 1,
                     TokenKind::RBracket => bracket_depth = bracket_depth.saturating_sub(1),
+                    TokenKind::Other('<') if paren_depth == 0 && bracket_depth == 0 => {
+                        angle_depth += 1;
+                    }
+                    TokenKind::Other('>') if paren_depth == 0 && bracket_depth == 0 => {
+                        angle_depth = angle_depth.saturating_sub(1);
+                    }
                     TokenKind::RBrace if paren_depth == 0 && bracket_depth == 0 => {
                         // Do not consume the enclosing block's closing `}`.
                         break;
                     }
-                    TokenKind::Comma if paren_depth == 0 && bracket_depth == 0 => {
+                    TokenKind::Comma
+                        if paren_depth == 0 && bracket_depth == 0 && angle_depth == 0 =>
+                    {
                         j += 1;
                         break;
                     }
@@ -1553,8 +1578,26 @@ fn strip_cfg_test_items(tokens: &[Token]) -> Vec<Token> {
     out
 }
 
-/// Audit all `button { ... }` elements inside a single `rsx! { ... }` body,
-/// recursing into nested `rsx! { ... }` blocks and ignoring ordinary Rust code.
+/// Match an `rsx! { ... }`, `rsx!(...)`, or `rsx![...]` invocation starting at
+/// `idx`, returning `(body_start, close_idx)` if found.
+fn match_rsx_macro(tokens: &[Token], idx: usize) -> Option<(usize, usize)> {
+    if idx + 2 >= tokens.len()
+        || !matches!(&tokens[idx].kind, TokenKind::Ident(s) if s == "rsx")
+        || !matches!(tokens[idx + 1].kind, TokenKind::Other('!'))
+    {
+        return None;
+    }
+    let close = match tokens[idx + 2].kind {
+        TokenKind::LBrace => find_matching_brace(tokens, idx + 2)?,
+        TokenKind::LParen => find_matching_paren(tokens, idx + 2)?,
+        TokenKind::LBracket => find_matching_bracket(tokens, idx + 2)?,
+        _ => return None,
+    };
+    Some((idx + 3, close))
+}
+
+/// Audit all `button { ... }` elements inside a single `rsx!` body,
+/// recursing into nested `rsx!` invocations and ignoring ordinary Rust code.
 fn audit_rsx_tokens(
     file: &str,
     tokens: &[Token],
@@ -1563,14 +1606,8 @@ fn audit_rsx_tokens(
 ) {
     let mut i = 0;
     while i < tokens.len() {
-        // Nested `rsx! { ... }` inside dynamic child expressions
-        if matches!(&tokens[i].kind, TokenKind::Ident(s) if s == "rsx")
-            && i + 2 < tokens.len()
-            && matches!(tokens[i + 1].kind, TokenKind::Other('!'))
-            && matches!(tokens[i + 2].kind, TokenKind::LBrace)
-            && let Some(close) = find_matching_brace(tokens, i + 2)
-        {
-            audit_rsx_tokens(file, &tokens[i + 3..close], button_count, violations);
+        if let Some((body_start, close)) = match_rsx_macro(tokens, i) {
+            audit_rsx_tokens(file, &tokens[body_start..close], button_count, violations);
             i = close + 1;
             continue;
         }
@@ -1584,7 +1621,7 @@ fn audit_rsx_tokens(
             && matches!(tokens[i + 1].kind, TokenKind::LBrace)
             && !matches!(
                 prev,
-                Some(TokenKind::Colon | TokenKind::Other('.' | '!' | '&' | '|'))
+                Some(TokenKind::Colon | TokenKind::Other('.' | '!' | '&' | '|' | '='))
             )
             && !matches!(
                 prev,
@@ -1615,8 +1652,8 @@ fn audit_rsx_tokens(
     }
 }
 
-/// Audit a single Rust source string by scanning every top-level `rsx! { ... }`
-/// macro invocation (ignoring ordinary Rust control flow like `if !button {}`).
+/// Audit a single Rust source string by scanning every top-level `rsx!`
+/// macro invocation (`rsx! { ... }`, `rsx!(...)`, `rsx![...]`).
 fn audit_source(file: &str, src: &str) -> (usize, Vec<ButtonViolation>) {
     let tokens = strip_cfg_test_items(&lex(src));
     let mut button_count = 0usize;
@@ -1624,14 +1661,10 @@ fn audit_source(file: &str, src: &str) -> (usize, Vec<ButtonViolation>) {
     let mut i = 0;
 
     while i + 2 < tokens.len() {
-        if matches!(&tokens[i].kind, TokenKind::Ident(s) if s == "rsx")
-            && matches!(tokens[i + 1].kind, TokenKind::Other('!'))
-            && matches!(tokens[i + 2].kind, TokenKind::LBrace)
-            && let Some(close) = find_matching_brace(&tokens, i + 2)
-        {
+        if let Some((body_start, close)) = match_rsx_macro(&tokens, i) {
             audit_rsx_tokens(
                 file,
-                &tokens[i + 3..close],
+                &tokens[body_start..close],
                 &mut button_count,
                 &mut violations,
             );
@@ -1681,6 +1714,9 @@ fn scanner_catches_unlabelled_icon_symbol_and_empty_buttons() {
                 button { class: "icon-btn", "aria-label": if show { "Close" }, "✕" }
                 button { class: "icon-btn", "aria-label": if cond { Some("Close") } else { None }, "✕" }
                 button { class: "icon-btn", "aria-label": cond.then_some("Close"), "✕" }
+                button { class: "icon-btn", "aria-label": match mode { A => Some("Close"), B => None }, "✕" }
+                button { class: "icon-btn", "aria-label": format!("✕",), "✕" }
+                button { class: "icon-btn", "aria-label": { let _x = 1; None }, "✕" }
                 button { class: "icon-btn", "aria-label": String::new(), "✕" }
                 button { class: "icon-btn", "aria-labelledby": "\x20", "✕" }
                 button { span { "aria-hidden": "true", "Save" } }
@@ -1712,12 +1748,15 @@ fn scanner_catches_unlabelled_icon_symbol_and_empty_buttons() {
                 button { {"✕".to_string()} }
             }
         }
+        fn paren_rsx() -> Element {
+            rsx!(button { "✕" })
+        }
     "#;
     let (count, violations) = audit_source("bad.rs", bad);
-    assert_eq!(count, 38, "scanner must find all 38 bad buttons");
+    assert_eq!(count, 42, "scanner must find all 42 bad buttons");
     assert_eq!(
         violations.len(),
-        38,
+        42,
         "every bad button must fail: {violations:?}"
     );
 
@@ -1728,8 +1767,9 @@ fn scanner_catches_unlabelled_icon_symbol_and_empty_buttons() {
         const ESCAPED_QUOTES: [char; 2] = ['\'', '"'];
 
         #[cfg(test)]
-        fn helper_with_array_sig(k: [u8; 32]) {
+        fn helper_with_generics<A, B>(k: [u8; 32]) -> Result<A, B> {
             let _ = rsx! { button { "✕" } };
+            todo!()
         }
 
         #[cfg(all(test, feature = "example-data"))]

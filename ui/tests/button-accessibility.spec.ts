@@ -122,9 +122,9 @@ test.describe("Button accessible names (freenet/mail#388)", () => {
     await expect(verifyModal).toHaveCount(0);
   });
 
-  test("mailbox topbar, compose sheet close, toast dismiss, and all settings tabs and switches have accessible names", async ({
+    test("mailbox topbar, compose sheet close, toast dismiss, and all settings tabs and switches have accessible names", async ({
     page,
-  }) => {
+  }, testInfo) => {
     await page.goto("/");
     await waitForApp(page);
 
@@ -135,30 +135,28 @@ test.describe("Button accessible names (freenet/mail#388)", () => {
 
     // Explicit topbar icon-button accessible names.
     await expect(page.locator('[data-testid="fm-settings-btn"]')).toHaveAccessibleName("Settings");
-    const burger = page.locator('[data-testid="fm-hamburger"]');
-    if (await burger.isVisible().catch(() => false)) {
+    if (testInfo.project.name === "mobile-chrome") {
+      const burger = page.locator('[data-testid="fm-hamburger"]');
+      await expect(burger).toBeVisible();
       await expect(burger).toHaveAccessibleName("Menu");
     }
     await expectAllVisibleButtonsNamed(page, "mailbox inbox");
 
-    // Compose sheet close button.
+    // Compose sheet close button + ToastView dismiss button (trigger an Error
+    // toast with 8s TTL instead of a 2.2s Success toast so CI never races TTL).
     await openNav(page);
     await page.locator('[data-testid="fm-compose-btn"]').click();
     const sheet = page.locator('[data-testid="fm-compose-sheet"]');
     await expect(sheet).toBeVisible();
     await expect(sheet.locator(".sheet-x")).toHaveAccessibleName("Close");
     await expectAllVisibleButtonsNamed(page, "compose sheet");
-    await sheet.locator(".sheet-x").click();
-    await expect(sheet).toHaveCount(0);
 
-    // Send an offline message to exercise ToastView's dismiss button accessible name.
-    await openNav(page);
-    await page.locator('[data-testid="fm-compose-btn"]').click();
-    await expect(sheet).toBeVisible();
-    await sheet.locator('input[placeholder="alias or address"]').fill("address2");
+    await sheet.locator('input[placeholder="alias or address"]').fill("no-such-recipient");
     await sheet.locator('input[placeholder="subject"]').fill("A11y toast check");
     await sheet.locator("textarea.sheet-textarea").fill("Checking toast dismiss accessible name.");
     await sheet.locator('[data-testid="fm-send"]').click();
+
+    await sheet.locator(".sheet-x").click();
     await expect(sheet).toHaveCount(0);
 
     const toast = page.locator('[data-testid="fm-toast"]').first();
