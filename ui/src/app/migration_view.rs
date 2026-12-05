@@ -243,6 +243,7 @@ fn OrphanRow(group: OrphanGroup, identities: Vec<(String, Addr)>) -> Element {
             span { "`{group.alias}`: {what}" }
             select {
                 class: "input",
+                "aria-label": format!("Target identity for {}", group.alias),
                 style: "max-width:180px;",
                 "data-testid": testid::FM_ORPHAN_TARGET,
                 onchange: move |evt| target.set(evt.value().parse().unwrap_or(0)),

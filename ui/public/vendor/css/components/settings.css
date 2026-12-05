@@ -231,7 +231,7 @@
       font-family: "DM Sans", system-ui, sans-serif; font-size: 14px; color: var(--ink1);
       line-height: 1.55; letter-spacing: -0.005em;
     }
-    .fm-textarea:focus { border-color: var(--accent-mid); box-shadow: 0 0 0 3px rgba(0, 102, 204, 0.08); outline: none; }
+    .fm-textarea:focus { border-color: var(--accent-mid); box-shadow: 0 0 0 3px rgba(0, 102, 204, 0.08); }
 
     /* Buttons */
     .fm-btn-primary {

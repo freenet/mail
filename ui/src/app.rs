@@ -3530,6 +3530,7 @@ fn Topbar() -> Element {
                 class: "fm-hamburger",
                 "data-testid": testid::FM_HAMBURGER,
                 "aria-label": "Menu",
+                "aria-expanded": if drawer_open() { "true" } else { "false" },
                 onclick: move |_| {
                     let v = drawer_open();
                     drawer_open.set(!v);
@@ -3549,6 +3550,7 @@ fn Topbar() -> Element {
                     input {
                         r#type: "text",
                         placeholder: "Search",
+                        "aria-label": "Search messages",
                         value: "{search}",
                         "data-testid": testid::FM_SEARCH,
                         oninput: move |ev| { menu_selection.write().set_search(ev.value()); },
@@ -3653,9 +3655,11 @@ fn Sidebar() -> Element {
                             let testid = format!("fm-folder-{}", f.label().to_lowercase());
                             rsx! {
                                 button {
+                                    r#type: "button",
                                     key: "{testid}",
                                     class: "{cls}",
                                     "data-testid": "{testid}",
+                                    "aria-current": if f == active { Some("page") } else { None },
                                     onclick: move |_| {
                                         crate::log::info(format!("folder: clicked {}", f.label()));
                                         menu_selection.write().set_folder(f);
@@ -4750,6 +4754,8 @@ fn ThreadNested(group: crate::app::threads::ThreadGroup) -> Element {
                                 div { class: "ft-quote",
                                     button {
                                         class: "ft-quote-toggle",
+                                        r#type: "button",
+                                        "aria-expanded": if q_open { "true" } else { "false" },
                                         onclick: move |_| {
                                             let cur = quote_sig.read().get(&id).copied().unwrap_or(false);
                                             quote_sig.write().insert(id, !cur);
@@ -4836,6 +4842,8 @@ fn ThreadCompact(group: crate::app::threads::ThreadGroup) -> Element {
                         "data-msg-id": "{id}",
                         button {
                             class: "{row_classes}",
+                            r#type: "button",
+                            "aria-expanded": if is_open { "true" } else { "false" },
                             "data-testid": testid::FM_THREAD_EXPAND,
                             onclick: move |_| {
                                 let cur = open_sig.read().get(&id).copied().unwrap_or(false);
@@ -6630,15 +6638,27 @@ fn ComposeSheet() -> Element {
                         let dropdown_open = *ac_open.read();
                         let suggestions_len = ac_suggestions.read().len();
                         let has_suggestions = dropdown_open && suggestions_len > 0;
+                        let highlighted_idx = *ac_highlighted.read();
+                        let active_descendant = if has_suggestions
+                            && highlighted_idx >= 0
+                            && (highlighted_idx as usize) < suggestions_len
+                        {
+                            Some(format!("ac-item-{highlighted_idx}"))
+                        } else {
+                            None
+                        };
                         rsx! {
                             input {
                                 class: "field-input",
                                 r#type: "text",
                                 placeholder: "alias or address",
+                                "aria-label": "To",
                                 value: "{to}",
                                 role: "combobox",
                                 aria_autocomplete: "list",
                                 aria_expanded: "{has_suggestions}",
+                                "aria-controls": "fm-compose-autocomplete-list",
+                                "aria-activedescendant": active_descendant,
                                 oninput: move |ev| {
                                     to.set(ev.value());
                                     chosen_address.set(address_book::address_choice(&to.read()));
@@ -6653,6 +6673,7 @@ fn ComposeSheet() -> Element {
                                     // Consume Escape only when the dropdown is visible;
                                     // otherwise let the event bubble to parent handlers.
                                     if ev.key() == Key::Escape && *ac_open.read() && len > 0 {
+                                        ev.prevent_default();
                                         ac_open.set(false);
                                         ac_highlighted.set(-1);
                                         return;
@@ -6662,16 +6683,19 @@ fn ComposeSheet() -> Element {
                                     }
                                     match ev.key() {
                                         Key::ArrowDown => {
+                                            ev.prevent_default();
                                             let next = (*ac_highlighted.read() + 1).min(len - 1);
                                             ac_highlighted.set(next);
                                         }
                                         Key::ArrowUp => {
+                                            ev.prevent_default();
                                             let prev = (*ac_highlighted.read() - 1).max(-1);
                                             ac_highlighted.set(prev);
                                         }
                                         Key::Enter => {
                                             let idx = *ac_highlighted.read();
                                             if idx >= 0 && idx < len {
+                                                ev.prevent_default();
                                                 let alias = suggestions[idx as usize].local_alias.to_string();
                                                 chosen_address.set(address_book::address_choice(&alias));
                                                 ambiguous_draft.set(false);
@@ -6710,6 +6734,7 @@ fn ComposeSheet() -> Element {
                         if open && !suggestions.is_empty() {
                             rsx! {
                                 div {
+                                    id: "fm-compose-autocomplete-list",
                                     class: "compose-autocomplete",
                                     role: "listbox",
                                     "data-testid": testid::FM_COMPOSE_AUTOCOMPLETE,
@@ -6853,6 +6878,7 @@ fn ComposeSheet() -> Element {
                         class: "field-input",
                         r#type: "text",
                         placeholder: "subject",
+                        "aria-label": "Subject",
                         value: "{title}",
                         oninput: move |ev| { title.set(ev.value()); autosave(()); },
                     }
@@ -6861,6 +6887,7 @@ fn ComposeSheet() -> Element {
                     textarea {
                         class: "sheet-textarea",
                         placeholder: "Write something thoughtful…",
+                        "aria-label": "Message body",
                         value: "{content}",
                         oninput: move |ev| { content.set(ev.value()); autosave(()); },
                     }
