@@ -6601,9 +6601,12 @@ fn ComposeSheet() -> Element {
                 div { class: "sheet-head",
                     span { class: "sheet-title", "New message" }
                     button {
+                        r#type: "button",
                         class: "sheet-x",
+                        title: "Close",
+                        "aria-label": "Close",
                         onclick: move |_| { menu_selection.write().at_new_msg(); },
-                        "✕"
+                        span { "aria-hidden": "true", "✕" }
                     }
                 }
                 div { class: "sheet-field",

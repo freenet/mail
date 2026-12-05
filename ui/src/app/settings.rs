@@ -318,13 +318,14 @@ fn SettingRow(
 }
 
 #[component]
-fn Toggle(on: bool, ontoggle: EventHandler<()>, testid: Option<String>) -> Element {
+fn Toggle(label: String, on: bool, ontoggle: EventHandler<()>, testid: Option<String>) -> Element {
     let cls = if on { "fm-toggle on" } else { "fm-toggle" };
     rsx! {
         button {
             class: "{cls}",
             r#type: "button",
             role: "switch",
+            "aria-label": "{label}",
             "aria-checked": "{on}",
             "data-testid": testid,
             onclick: move |_| ontoggle.call(()),
@@ -545,7 +546,13 @@ fn ScrAccount() -> Element {
                 SettingRow {
                     label: "Append signature to new messages",
                     help: "Disable per-message in the compose footer.",
-                    control: rsx! { Toggle { on: auto_sign, ontoggle: on_auto_sign } },
+                    control: rsx! {
+                        Toggle {
+                            label: "Append signature to new messages",
+                            on: auto_sign,
+                            ontoggle: on_auto_sign,
+                        }
+                    },
                 }
             }
             Card {
@@ -642,12 +649,24 @@ fn ScrPrivacy() -> Element {
                 SettingRow {
                     label: "Require known key to send",
                     help: "Block compose to recipients whose ML-DSA-65 key isn't in your known-keys set. Forces you to verify out-of-band first.",
-                    control: rsx! { Toggle { on: verify_on_send, ontoggle: on_verify } },
+                    control: rsx! {
+                        Toggle {
+                            label: "Require known key to send",
+                            on: verify_on_send,
+                            ontoggle: on_verify,
+                        }
+                    },
                 }
                 SettingRow {
                     label: "Hide unsigned messages",
                     help: "Drop messages with no valid ML-DSA signature from the list entirely. For unknown-but-signed senders, use Quarantine in Inbox settings instead.",
-                    control: rsx! { Toggle { on: hide_unsigned, ontoggle: on_hide_unsigned } },
+                    control: rsx! {
+                        Toggle {
+                            label: "Hide unsigned messages",
+                            on: hide_unsigned,
+                            ontoggle: on_hide_unsigned,
+                        }
+                    },
                 }
             }
         }
@@ -1029,6 +1048,7 @@ fn ScrAft() -> Element {
                             "data-testid": crate::testid::FM_AFT_VERIFIED_SKIP_TOGGLE,
                             "data-state": if allow_verified_skip_token { "on" } else { "off" },
                             Toggle {
+                                label: "Accept verified senders without tokens",
                                 on: allow_verified_skip_token,
                                 ontoggle: on_verified_bypass,
                             }
@@ -1081,7 +1101,13 @@ fn ScrInbox() -> Element {
                 SettingRow {
                     label: "Show drafts in Inbox",
                     help: "Off: drafts stay in Drafts only. On: surface them in Inbox above the unread band.",
-                    control: rsx! { Toggle { on: drafts_in_inbox, ontoggle: on_drafts_in_inbox } },
+                    control: rsx! {
+                        Toggle {
+                            label: "Show drafts in Inbox",
+                            on: drafts_in_inbox,
+                            ontoggle: on_drafts_in_inbox,
+                        }
+                    },
                 }
             }
             Card { title: "Conversations",
@@ -1106,7 +1132,13 @@ fn ScrInbox() -> Element {
                 SettingRow {
                     label: "Hold messages with unknown keys",
                     help: "Land them in Quarantine instead of Inbox. You'll see a count badge.",
-                    control: rsx! { Toggle { on: quarantine_unknown, ontoggle: on_quarantine } },
+                    control: rsx! {
+                        Toggle {
+                            label: "Hold messages with unknown keys",
+                            on: quarantine_unknown,
+                            ontoggle: on_quarantine,
+                        }
+                    },
                 }
             }
         }
@@ -1380,7 +1412,13 @@ fn ScrAppearance() -> Element {
                 SettingRow {
                     label: "Subjects in serif",
                     help: "Off: subjects render in DM Sans like the rest of the UI.",
-                    control: rsx! { Toggle { on: serif_subjects, ontoggle: on_serif } },
+                    control: rsx! {
+                        Toggle {
+                            label: "Subjects in serif",
+                            on: serif_subjects,
+                            ontoggle: on_serif,
+                        }
+                    },
                 }
             }
             Card { title: "Conversations",
@@ -1389,6 +1427,7 @@ fn ScrAppearance() -> Element {
                     help: "On: collapse back-and-forth messages into one inbox row per conversation. Off: a flat list, one row per message. Pick Nested vs Compact under Settings → Inbox.",
                     control: rsx! {
                         Toggle {
+                            label: "Group messages into threads",
                             testid: testid::FM_THREADING_ENABLED_TOGGLE.to_string(),
                             on: threading_enabled,
                             ontoggle: on_threading,
@@ -1453,7 +1492,13 @@ fn ScrAdvanced() -> Element {
                 SettingRow {
                     label: "Use custom relay",
                     help: "Override the default WebSocket URL. Takes effect on next reload.",
-                    control: rsx! { Toggle { on: custom_relay, ontoggle: on_custom_relay } },
+                    control: rsx! {
+                        Toggle {
+                            label: "Use custom relay",
+                            on: custom_relay,
+                            ontoggle: on_custom_relay,
+                        }
+                    },
                 }
                 if custom_relay {
                     SettingRow {

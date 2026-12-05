@@ -63,7 +63,7 @@ test("the key shown at creation is the one a later reveal exports, and leaves th
   // Closing the panel drops the key from the page.
   await page
     .locator(`[data-testid="${TID.fmBackupModal}"]`)
-    .getByRole("button", { name: "Close" })
+    .getByRole("button", { name: "Close", exact: true })
     .click();
   await expect(page.locator(`[data-testid="${TID.fmBackupModal}"]`)).toHaveCount(0);
   const payload = created.slice("fmail-key-1:".length);
@@ -79,7 +79,7 @@ test("a deleted identity is gone from the delegate: its key restores it as new",
   const key = await revealFromRow(page, "address2");
   await page
     .locator(`[data-testid="${TID.fmBackupModal}"]`)
-    .getByRole("button", { name: "Close" })
+    .getByRole("button", { name: "Close", exact: true })
     .click();
 
   await idRow(page, "address2").locator(`[data-testid="${TID.fmIdDelete}"]`).click();
