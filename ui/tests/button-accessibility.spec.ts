@@ -22,15 +22,17 @@ async function openNav(page: Page) {
   }
 }
 
-// Assert every visible `<button>` on screen has a computed accessible name
-// containing at least one ASCII letter or digit (catching empty buttons and
-// raw symbol-only buttons like "✕", "✎", "↓", "↗", "🗑").
+// Assert every visible button / switch / role="button" control on screen
+// (excluding transient auto-dismissing toasts, which are tested explicitly)
+// has a computed accessible name containing at least one ASCII letter or digit.
 async function expectAllVisibleButtonsNamed(page: Page, surface: string) {
-  const buttons = page.locator("button:visible");
-  const count = await buttons.count();
-  expect(count, `${surface}: expected visible buttons`).toBeGreaterThan(0);
-  for (let i = 0; i < count; i++) {
-    const btn = buttons.nth(i);
+  const locator = page.locator(
+    'button:visible:not(.toast-dismiss), [role="button"]:visible, [role="switch"]:visible',
+  );
+  const handles = await locator.all();
+  expect(handles.length, `${surface}: expected visible buttons`).toBeGreaterThan(0);
+  for (let i = 0; i < handles.length; i++) {
+    const btn = handles[i];
     const meta = await btn
       .evaluate((el) => {
         const tid = el.getAttribute("data-testid") || "";
@@ -101,7 +103,7 @@ test.describe("Button accessible names (freenet/mail#388)", () => {
     await expect(importModal.locator(".modal-x")).toHaveAccessibleName("Close dialog");
     await expectAllVisibleButtonsNamed(page, "import contact modal");
     await importModal.locator("textarea").fill("5kKKaNuU8RXkbZH1J1pzkRRJiGqYJqFFR5rsTBHpAk2y");
-    await page.locator('input[placeholder="e.g. Alice (work)"]').fill("echo-a11y");
+    await importModal.locator('input[placeholder="e.g. Alice (work)"]').fill("echo-a11y");
     await importModal.locator('[data-testid="fm-import-submit"]').click();
     await expect(importModal).toHaveCount(0);
 
@@ -120,7 +122,7 @@ test.describe("Button accessible names (freenet/mail#388)", () => {
     await expect(verifyModal).toHaveCount(0);
   });
 
-  test("mailbox topbar, compose sheet close button, and all settings tabs and switches have accessible names", async ({
+  test("mailbox topbar, compose sheet close, toast dismiss, and all settings tabs and switches have accessible names", async ({
     page,
   }) => {
     await page.goto("/");
@@ -130,6 +132,13 @@ test.describe("Button accessible names (freenet/mail#388)", () => {
       .locator('[data-testid="fm-id-row"][data-alias="address1"] [data-testid="fm-id-open"]')
       .click();
     await page.locator('[data-testid="fm-app"]').waitFor({ timeout: 10_000 });
+
+    // Explicit topbar icon-button accessible names.
+    await expect(page.locator('[data-testid="fm-settings-btn"]')).toHaveAccessibleName("Settings");
+    const burger = page.locator('[data-testid="fm-hamburger"]');
+    if (await burger.isVisible().catch(() => false)) {
+      await expect(burger).toHaveAccessibleName("Menu");
+    }
     await expectAllVisibleButtonsNamed(page, "mailbox inbox");
 
     // Compose sheet close button.
@@ -141,6 +150,22 @@ test.describe("Button accessible names (freenet/mail#388)", () => {
     await expectAllVisibleButtonsNamed(page, "compose sheet");
     await sheet.locator(".sheet-x").click();
     await expect(sheet).toHaveCount(0);
+
+    // Send an offline message to exercise ToastView's dismiss button accessible name.
+    await openNav(page);
+    await page.locator('[data-testid="fm-compose-btn"]').click();
+    await expect(sheet).toBeVisible();
+    await sheet.locator('input[placeholder="alias or address"]').fill("address2");
+    await sheet.locator('input[placeholder="subject"]').fill("A11y toast check");
+    await sheet.locator("textarea.sheet-textarea").fill("Checking toast dismiss accessible name.");
+    await sheet.locator('[data-testid="fm-send"]').click();
+    await expect(sheet).toHaveCount(0);
+
+    const toast = page.locator('[data-testid="fm-toast"]').first();
+    await expect(toast).toBeVisible({ timeout: 5_000 });
+    await expect(toast.locator(".toast-dismiss")).toHaveAccessibleName("Dismiss");
+    await toast.locator(".toast-dismiss").click();
+    await expect(toast).toHaveCount(0);
 
     // Settings screens: visit all 8 tabs and assert every role="switch" button
     // and every visible button has a word-bearing accessible name.

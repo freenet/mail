@@ -6,18 +6,18 @@
 //! Unicode symbol codes or unnamed buttons.
 //!
 //! Scope and limitations:
-//! - Audits literal `button { ... }` elements across all RSX-bearing UI files
-//!   (listed via `include_str!` so the guard-selection read scanner resolves
-//!   every file statically, plus a drift check against `mod` declarations in
-//!   `ui/src/app.rs`).
-//! - Dynamic string interpolations (such as `"aria-label": "{label}"`) are
-//!   accepted statically and verified at runtime by Playwright in
-//!   `ui/tests/button-accessibility.spec.ts`.
+//! - Audits `button { ... }` elements inside `rsx! { ... }` blocks across all
+//!   UI source files (listed via `include_str!` so `scripts/select-guards_test.sh`
+//!   resolves every file statically, plus a drift check against `mod`
+//!   declarations in `ui/src/lib.rs`, `ui/src/app.rs`, and `ui/src/v2/mod.rs`).
+//! - Dynamic expressions like `"aria-label": "{label}"` or helper calls are
+//!   accepted statically without evaluating runtime values, and are verified at
+//!   runtime in `ui/tests/button-accessibility.spec.ts`.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TokenKind {
     Ident(String),
-    Str(String),
+    Str { value: String, raw: bool },
     LBrace,
     RBrace,
     LParen,
@@ -46,14 +46,30 @@ struct ButtonViolation {
 const AUDITED_UI_SOURCES: &[(&str, &str)] = &[
     ("ui/src/app.rs", include_str!("app.rs")),
     (
+        "ui/src/app/address_book.rs",
+        include_str!("app/address_book.rs"),
+    ),
+    (
         "ui/src/app/backup_panel.rs",
         include_str!("app/backup_panel.rs"),
+    ),
+    (
+        "ui/src/app/backup_token.rs",
+        include_str!("app/backup_token.rs"),
+    ),
+    (
+        "ui/src/app/contact_store.rs",
+        include_str!("app/contact_store.rs"),
     ),
     (
         "ui/src/app/identity_store.rs",
         include_str!("app/identity_store.rs"),
     ),
     ("ui/src/app/login.rs", include_str!("app/login.rs")),
+    (
+        "ui/src/app/migration_fixture.rs",
+        include_str!("app/migration_fixture.rs"),
+    ),
     (
         "ui/src/app/migration_view.rs",
         include_str!("app/migration_view.rs"),
@@ -64,13 +80,31 @@ const AUDITED_UI_SOURCES: &[(&str, &str)] = &[
     ("ui/src/v2/send.rs", include_str!("v2/send.rs")),
 ];
 
-/// Submodules of `ui/src/app.rs` that intentionally contain no `rsx!` UI markup.
-const NON_RSX_APP_MODULES: &[&str] = &[
-    "address_book",
-    "backup_token",
-    "contact_store",
-    "migration_fixture",
+/// Non-UI modules declared in `ui/src/lib.rs` (logic, crypto, networking, tests).
+const NON_RSX_LIB_MODULES: &[&str] = &[
+    "a11y_audit",
+    "address",
+    "aft",
+    "api",
+    "clipboard",
+    "contact_tier_cache",
+    "ghostkeys",
+    "inbox",
+    "jobs",
+    "legacy_registry",
+    "local_state",
+    "log",
+    "mail_delegate",
+    "migration",
+    "pending_saves",
+    "rng",
+    "test_util",
+    "testid",
+    "v2",
 ];
+
+/// Non-UI modules declared in `ui/src/v2/mod.rs`.
+const NON_RSX_V2_MODULES: &[&str] = &["contacts", "flows", "net", "owner", "queue"];
 
 fn lex_raw_string(bytes: &[u8], start: usize, line: &mut usize) -> Option<(String, usize)> {
     let mut j = start;
@@ -130,6 +164,35 @@ fn lex_quoted_string(bytes: &[u8], quote_idx: usize, line: &mut usize) -> (Strin
     (s, bytes.len())
 }
 
+/// Lex a Rust character or byte-character literal starting at the opening `'`.
+/// Returns the index immediately after the closing `'` if valid (distinguishing
+/// `'x'`, `'\''`, `'\u{2715}'`, `'\x27'` from lifetimes like `'a` / `'static`).
+fn lex_char_literal(src: &str, bytes: &[u8], quote_idx: usize) -> Option<usize> {
+    let mut j = quote_idx + 1;
+    if j >= bytes.len() {
+        return None;
+    }
+    if bytes[j] == b'\\' {
+        // Consume `\` and the escaped character (critical for `'\''` so the
+        // escaped quote does not terminate the literal prematurely).
+        j += 2;
+        while j < bytes.len() && bytes[j] != b'\'' && bytes[j] != b'\n' {
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b'\'' {
+            return Some(j + 1);
+        }
+        return None;
+    }
+    if let Some(ch) = src[j..].chars().next() {
+        let next = j + ch.len_utf8();
+        if next < bytes.len() && bytes[next] == b'\'' {
+            return Some(next + 1);
+        }
+    }
+    None
+}
+
 /// Minimal Rust lexer sufficient to tokenize RSX blocks accurately while
 /// ignoring line/block comments, char/byte literals, and raw/normal strings.
 fn lex(src: &str) -> Vec<Token> {
@@ -185,10 +248,10 @@ fn lex(src: &str) -> Vec<Token> {
         if (b == b'b' || b == b'c') && i + 1 < bytes.len() && bytes[i + 1] == b'r' {
             let tok_line = line;
             let mut probe_line = line;
-            if let Some((s, next)) = lex_raw_string(bytes, i + 2, &mut probe_line) {
+            if let Some((value, next)) = lex_raw_string(bytes, i + 2, &mut probe_line) {
                 line = probe_line;
                 tokens.push(Token {
-                    kind: TokenKind::Str(s),
+                    kind: TokenKind::Str { value, raw: true },
                     line: tok_line,
                 });
                 i = next;
@@ -199,41 +262,37 @@ fn lex(src: &str) -> Vec<Token> {
         // Byte/C normal string literal: `b"..."`, `c"..."`
         if (b == b'b' || b == b'c') && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
             let tok_line = line;
-            let (s, next) = lex_quoted_string(bytes, i + 1, &mut line);
+            let (value, next) = lex_quoted_string(bytes, i + 1, &mut line);
             tokens.push(Token {
-                kind: TokenKind::Str(s),
+                kind: TokenKind::Str { value, raw: false },
                 line: tok_line,
             });
             i = next;
             continue;
         }
 
-        // Byte char literal: `b'a'`, `b'\''`
-        if b == b'b' && i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-            let mut j = i + 2;
-            if j < bytes.len() && bytes[j] == b'\\' {
-                j += 2;
-            } else if j < bytes.len() {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'\'' {
-                tokens.push(Token {
-                    kind: TokenKind::Other('\''),
-                    line,
-                });
-                i = j + 1;
-                continue;
-            }
+        // Byte char literal: `b'a'`, `b'\''`, `b'\x27'`
+        if b == b'b'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'\''
+            && let Some(next) = lex_char_literal(src, bytes, i + 1)
+        {
+            tokens.push(Token {
+                kind: TokenKind::Other('\''),
+                line,
+            });
+            i = next;
+            continue;
         }
 
         // Raw string literal: `r"..."`, `r#"..."#`
         if b == b'r' {
             let tok_line = line;
             let mut probe_line = line;
-            if let Some((s, next)) = lex_raw_string(bytes, i + 1, &mut probe_line) {
+            if let Some((value, next)) = lex_raw_string(bytes, i + 1, &mut probe_line) {
                 line = probe_line;
                 tokens.push(Token {
-                    kind: TokenKind::Str(s),
+                    kind: TokenKind::Str { value, raw: true },
                     line: tok_line,
                 });
                 i = next;
@@ -244,9 +303,9 @@ fn lex(src: &str) -> Vec<Token> {
         // Normal string literal
         if b == b'"' {
             let tok_line = line;
-            let (s, next) = lex_quoted_string(bytes, i, &mut line);
+            let (value, next) = lex_quoted_string(bytes, i, &mut line);
             tokens.push(Token {
-                kind: TokenKind::Str(s),
+                kind: TokenKind::Str { value, raw: false },
                 line: tok_line,
             });
             i = next;
@@ -254,34 +313,15 @@ fn lex(src: &str) -> Vec<Token> {
         }
 
         // Char literal vs lifetime (`'a` vs `'x'`, `'\''`, `'\u{2715}'`)
-        if b == b'\'' {
-            let tok_line = line;
-            let mut j = i + 1;
-            let is_char = if j < bytes.len() && bytes[j] == b'\\' {
-                j += 1;
-                while j < bytes.len() && bytes[j] != b'\'' && bytes[j] != b'\n' {
-                    j += 1;
-                }
-                j < bytes.len() && bytes[j] == b'\''
-            } else if let Some(ch) = src[j..].chars().next() {
-                let next = j + ch.len_utf8();
-                if next < bytes.len() && bytes[next] == b'\'' {
-                    j = next;
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if is_char {
-                tokens.push(Token {
-                    kind: TokenKind::Other('\''),
-                    line: tok_line,
-                });
-                i = j + 1;
-                continue;
-            }
+        if b == b'\''
+            && let Some(next) = lex_char_literal(src, bytes, i)
+        {
+            tokens.push(Token {
+                kind: TokenKind::Other('\''),
+                line,
+            });
+            i = next;
+            continue;
         }
 
         // Raw identifier: `r#type`, `r#match`, etc.
@@ -357,6 +397,29 @@ fn find_matching_brace(tokens: &[Token], open_idx: usize) -> Option<usize> {
         match tok.kind {
             TokenKind::LBrace => depth += 1,
             TokenKind::RBrace => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn find_matching_paren(tokens: &[Token], open_idx: usize) -> Option<usize> {
+    if !matches!(
+        tokens.get(open_idx).map(|t| &t.kind),
+        Some(TokenKind::LParen)
+    ) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (idx, tok) in tokens.iter().enumerate().skip(open_idx) {
+        match tok.kind {
+            TokenKind::LParen => depth += 1,
+            TokenKind::RParen => {
                 depth -= 1;
                 if depth == 0 {
                     return Some(idx);
@@ -449,12 +512,20 @@ fn unescape_rust_string(s: &str) -> String {
     out
 }
 
+fn decode_str(value: &str, raw: bool) -> String {
+    if raw {
+        value.to_string()
+    } else {
+        unescape_rust_string(value)
+    }
+}
+
 /// Returns true if a string literal (which may contain Dioxus format
 /// interpolations like `"{label}"`) carries an accessible text label rather
 /// than being empty, whitespace, or purely punctuation/symbols (`"✕"`, `"🗑"`,
 /// `"\u{2715}"`, `"\x20"`, `"\0"`).
-fn string_has_accessible_text(raw: &str) -> bool {
-    let decoded = unescape_rust_string(raw);
+fn string_has_accessible_text(value: &str, raw: bool) -> bool {
+    let decoded = decode_str(value, raw);
     let mut chars = decoded.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '{' {
@@ -488,7 +559,7 @@ fn string_has_accessible_text(raw: &str) -> bool {
 fn is_aria_name_attr(kind: &TokenKind) -> bool {
     matches!(
         kind,
-        TokenKind::Str(s) if s == "aria-label" || s == "aria-labelledby"
+        TokenKind::Str { value, .. } if value == "aria-label" || value == "aria-labelledby"
     ) || matches!(
         kind,
         TokenKind::Ident(s) if s == "aria_label" || s == "aria_labelledby"
@@ -496,12 +567,12 @@ fn is_aria_name_attr(kind: &TokenKind) -> bool {
 }
 
 fn is_aria_labelledby_attr(kind: &TokenKind) -> bool {
-    matches!(kind, TokenKind::Str(s) if s == "aria-labelledby")
+    matches!(kind, TokenKind::Str { value, .. } if value == "aria-labelledby")
         || matches!(kind, TokenKind::Ident(s) if s == "aria_labelledby")
 }
 
 fn is_aria_hidden_attr(kind: &TokenKind) -> bool {
-    matches!(kind, TokenKind::Str(s) if s == "aria-hidden")
+    matches!(kind, TokenKind::Str { value, .. } if value == "aria-hidden")
         || matches!(kind, TokenKind::Ident(s) if s == "aria_hidden")
 }
 
@@ -534,49 +605,164 @@ fn skip_attribute_value(body: &[Token], mut i: usize) -> usize {
     i
 }
 
+/// Strip surrounding balanced `(...)` or `{...}` wrappers from an expression.
+fn unwrap_grouped(mut expr: &[Token]) -> &[Token] {
+    loop {
+        if expr.len() >= 2
+            && matches!(expr[0].kind, TokenKind::LParen)
+            && find_matching_paren(expr, 0) == Some(expr.len() - 1)
+        {
+            expr = &expr[1..expr.len() - 1];
+            continue;
+        }
+        if expr.len() >= 2
+            && matches!(expr[0].kind, TokenKind::LBrace)
+            && find_matching_brace(expr, 0) == Some(expr.len() - 1)
+        {
+            expr = &expr[1..expr.len() - 1];
+            continue;
+        }
+        return expr;
+    }
+}
+
+/// Returns true for `None`, `Option::None`, `Option::<...>::None`,
+/// `String::new()`, `VNode::empty()`, or `"<non-text>".to_string()` / `.into()`.
+fn is_known_empty_or_none_expr(expr: &[Token]) -> bool {
+    let expr = unwrap_grouped(expr);
+    if expr.is_empty() {
+        return true;
+    }
+    // `None`, `Option::None`, `None::<&str>`, `Option::<&str>::None`
+    if expr
+        .iter()
+        .any(|t| matches!(&t.kind, TokenKind::Ident(id) if id == "None"))
+        && expr.iter().all(|t| {
+            matches!(
+                &t.kind,
+                TokenKind::Ident(_) | TokenKind::Colon | TokenKind::Other('<' | '>' | '&' | '\'')
+            )
+        })
+    {
+        return true;
+    }
+    // `String::new()` / `VNode::empty()`
+    if expr.len() >= 5
+        && matches!(&expr[0].kind, TokenKind::Ident(ty) if ty == "String" || ty == "VNode")
+        && matches!(expr[1].kind, TokenKind::Colon)
+        && matches!(expr[2].kind, TokenKind::Colon)
+        && matches!(&expr[3].kind, TokenKind::Ident(m) if m == "new" || m == "empty")
+        && matches!(expr[4].kind, TokenKind::LParen)
+    {
+        return true;
+    }
+    // `"✕".to_string()` / `"".into()` / `"✕".to_owned()`
+    if expr.len() >= 4
+        && let TokenKind::Str { value, raw } = &expr[0].kind
+        && matches!(expr[1].kind, TokenKind::Other('.'))
+        && matches!(
+            &expr[2].kind,
+            TokenKind::Ident(m) if matches!(m.as_str(), "to_string" | "into" | "to_owned" | "as_str")
+        )
+        && matches!(expr[3].kind, TokenKind::LParen)
+        && !string_has_accessible_text(value, *raw)
+    {
+        return true;
+    }
+    false
+}
+
 /// Evaluate whether an attribute value expression provides a valid accessible
-/// name (rejecting `None`, empty strings, and symbol-only literals).
+/// name (rejecting `None`, `Option::None`, empty/symbol strings, `String::new()`,
+/// `cond.then_some(...)`, and branchless or `None`-returning conditionals).
 fn aria_name_value_is_valid(val: &[Token], is_labelledby: bool) -> bool {
-    // Strip trailing comma if present.
     let val = if matches!(val.last().map(|t| &t.kind), Some(TokenKind::Comma)) {
         &val[..val.len() - 1]
     } else {
         val
     };
-    if val.is_empty() {
-        return false;
-    }
-    // Single `None` token cannot provide a name.
-    if val.len() == 1 && matches!(&val[0].kind, TokenKind::Ident(id) if id == "None") {
+    let val = unwrap_grouped(val);
+    if val.is_empty() || is_known_empty_or_none_expr(val) {
         return false;
     }
     // Single string literal.
     if val.len() == 1
-        && let TokenKind::Str(s) = &val[0].kind
+        && let TokenKind::Str { value, raw } = &val[0].kind
     {
         return if is_labelledby {
-            !s.trim().is_empty()
+            !decode_str(value, *raw).trim().is_empty()
         } else {
-            string_has_accessible_text(s)
+            string_has_accessible_text(value, *raw)
         };
     }
-    // `Some(...)` wrapper: inspect inner expression.
-    if val.len() >= 3
-        && matches!(&val[0].kind, TokenKind::Ident(id) if id == "Some")
-        && matches!(val[1].kind, TokenKind::LParen)
-        && matches!(val.last().map(|t| &t.kind), Some(TokenKind::RParen))
-    {
-        return aria_name_value_is_valid(&val[2..val.len() - 1], is_labelledby);
-    }
-    // Dynamic expression (e.g. `format!(...)`, `remove_contact_label(&alias)`,
-    // variable identifier). Accept as long as it contains an identifier or valid
-    // string literal.
-    val.iter().any(|t| match &t.kind {
-        TokenKind::Str(s) => {
-            if is_labelledby {
-                !s.trim().is_empty()
+    // `Some(...)` or `Option::Some(...)`: inspect inner expression.
+    if let Some(some_idx) = match val {
+        [
+            Token {
+                kind: TokenKind::Ident(s),
+                ..
+            },
+            Token {
+                kind: TokenKind::LParen,
+                ..
+            },
+            ..,
+        ] if s == "Some" => Some(0),
+        _ => {
+            if val.len() >= 5
+                && matches!(&val[0].kind, TokenKind::Ident(o) if o == "Option")
+                && matches!(val[1].kind, TokenKind::Colon)
+                && matches!(val[2].kind, TokenKind::Colon)
+                && matches!(&val[3].kind, TokenKind::Ident(s) if s == "Some")
+                && matches!(val[4].kind, TokenKind::LParen)
+            {
+                Some(3)
             } else {
-                string_has_accessible_text(s)
+                None
+            }
+        }
+    } && find_matching_paren(val, some_idx + 1) == Some(val.len() - 1)
+    {
+        return aria_name_value_is_valid(&val[some_idx + 2..val.len() - 1], is_labelledby);
+    }
+    // Conditional `if ... { ... } else { ... }`: require `else` and every branch valid.
+    if matches!(&val[0].kind, TokenKind::Ident(kw) if kw == "if") {
+        let (ok, end) = eval_if_chain_with(val, 0, |branch| {
+            aria_name_value_is_valid(branch, is_labelledby)
+        });
+        return ok && end == val.len();
+    }
+    // `cond.then_some(...)` / `cond.then(...)` can produce `None`.
+    if val
+        .iter()
+        .any(|t| matches!(&t.kind, TokenKind::Ident(m) if m == "then_some" || m == "then"))
+    {
+        return false;
+    }
+    // `format!("...", ...)` with a symbol-only literal format string and no placeholders.
+    if val.len() >= 4
+        && matches!(&val[0].kind, TokenKind::Ident(f) if f == "format")
+        && matches!(val[1].kind, TokenKind::Other('!'))
+        && matches!(val[2].kind, TokenKind::LParen)
+        && find_matching_paren(val, 2) == Some(val.len() - 1)
+        && let TokenKind::Str { value, raw } = &val[3].kind
+    {
+        // Only reject when there is a single literal argument with no text/placeholders.
+        if val.len() == 5 {
+            return if is_labelledby {
+                !decode_str(value, *raw).trim().is_empty()
+            } else {
+                string_has_accessible_text(value, *raw)
+            };
+        }
+    }
+    // Dynamic expression (e.g. `format!("Rename {alias}")`, `remove_contact_label(&del_alias)`).
+    val.iter().any(|t| match &t.kind {
+        TokenKind::Str { value, raw } => {
+            if is_labelledby {
+                !decode_str(value, *raw).trim().is_empty()
+            } else {
+                string_has_accessible_text(value, *raw)
             }
         }
         TokenKind::Ident(id) => id != "None",
@@ -658,8 +844,29 @@ fn has_img_alt(body: &[Token]) -> bool {
     false
 }
 
-/// Returns true if an RSX element body has `"aria-hidden": "true"` or
-/// `aria_hidden: true` / `aria_hidden: "true"` at top level.
+fn is_unconditionally_true_hidden_val(val: &[Token]) -> bool {
+    let val = if matches!(val.last().map(|t| &t.kind), Some(TokenKind::Comma)) {
+        &val[..val.len() - 1]
+    } else {
+        val
+    };
+    let val = unwrap_grouped(val);
+    if val.len() == 1 {
+        return matches!(&val[0].kind, TokenKind::Str { value, .. } if value == "true")
+            || matches!(&val[0].kind, TokenKind::Ident(v) if v == "true");
+    }
+    if val.len() >= 3
+        && matches!(&val[0].kind, TokenKind::Ident(s) if s == "Some")
+        && find_matching_paren(val, 1) == Some(val.len() - 1)
+    {
+        return is_unconditionally_true_hidden_val(&val[2..val.len() - 1]);
+    }
+    false
+}
+
+/// Returns true if an RSX element body has `"aria-hidden": "true"`,
+/// `aria_hidden: true`, `aria_hidden: "true"`, or `Some("true")` at top level
+/// (without misclassifying compound boolean expressions like `true && hide`).
 fn is_aria_hidden(body: &[Token]) -> bool {
     let mut i = 0;
     let mut brace_depth = 0usize;
@@ -678,11 +885,14 @@ fn is_aria_hidden(body: &[Token]) -> bool {
                 && bracket_depth == 0
                 && is_aria_hidden_attr(kind)
                 && i + 2 < body.len()
-                && matches!(body[i + 1].kind, TokenKind::Colon)
-                && (matches!(&body[i + 2].kind, TokenKind::Str(v) if v == "true")
-                    || matches!(&body[i + 2].kind, TokenKind::Ident(v) if v == "true")) =>
+                && matches!(body[i + 1].kind, TokenKind::Colon) =>
             {
-                return true;
+                let next = skip_attribute_value(body, i + 2);
+                if is_unconditionally_true_hidden_val(&body[i + 2..next]) {
+                    return true;
+                }
+                i = next;
+                continue;
             }
             _ => {}
         }
@@ -691,41 +901,72 @@ fn is_aria_hidden(body: &[Token]) -> bool {
     false
 }
 
-/// Evaluate an `if ... { ... } [else if ... { ... }]* [else { ... }]` chain.
-/// Requires a final `else` branch AND requires every branch to render
-/// accessible text (so `if loading { "Saving" } else { "✕" }` and branchless
-/// `if show { "Save" }` both fail).
-fn eval_if_chain(tokens: &[Token], start: usize, in_rsx: bool) -> (bool, usize) {
+/// Find the `{` opening an `if` / `if let` branch body starting at the `if`
+/// keyword, skipping struct-pattern braces before `=` in `if let Pat { a } = e { ... }`.
+fn find_if_body_brace(tokens: &[Token], if_idx: usize) -> Option<usize> {
+    let is_if_let = matches!(
+        tokens.get(if_idx + 1).map(|t| &t.kind),
+        Some(TokenKind::Ident(kw)) if kw == "let"
+    );
+    let mut j = if_idx + 1;
+    let mut seen_eq = !is_if_let;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut brace_depth = 0usize;
+    while j < tokens.len() {
+        match tokens[j].kind {
+            TokenKind::LParen => paren_depth += 1,
+            TokenKind::RParen => paren_depth = paren_depth.saturating_sub(1),
+            TokenKind::LBracket => bracket_depth += 1,
+            TokenKind::RBracket => bracket_depth = bracket_depth.saturating_sub(1),
+            TokenKind::Other('=')
+                if !seen_eq && paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 =>
+            {
+                // Ignore `==`
+                if matches!(
+                    tokens.get(j + 1).map(|t| &t.kind),
+                    Some(TokenKind::Other('='))
+                ) {
+                    j += 2;
+                    continue;
+                }
+                seen_eq = true;
+            }
+            TokenKind::LBrace if paren_depth == 0 && bracket_depth == 0 => {
+                if seen_eq && brace_depth == 0 {
+                    return Some(j);
+                }
+                brace_depth += 1;
+            }
+            TokenKind::RBrace if paren_depth == 0 && bracket_depth == 0 => {
+                brace_depth = brace_depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Evaluate an `if ... { ... } [else if ... { ... }]* [else { ... }]` chain
+/// using `eval_branch` on each branch body. Requires a final `else` branch AND
+/// requires every branch to satisfy `eval_branch`.
+fn eval_if_chain_with<F>(tokens: &[Token], start: usize, mut eval_branch: F) -> (bool, usize)
+where
+    F: FnMut(&[Token]) -> bool,
+{
     let mut i = start;
     let mut all_ok = true;
     let mut has_else = false;
 
     loop {
-        // Advance past condition to the branch's `{`.
-        let mut paren_depth = 0usize;
-        let mut bracket_depth = 0usize;
-        let mut j = i + 1;
-        while j < tokens.len() {
-            match tokens[j].kind {
-                TokenKind::LParen => paren_depth += 1,
-                TokenKind::RParen => paren_depth = paren_depth.saturating_sub(1),
-                TokenKind::LBracket => bracket_depth += 1,
-                TokenKind::RBracket => bracket_depth = bracket_depth.saturating_sub(1),
-                TokenKind::LBrace if paren_depth == 0 && bracket_depth == 0 => break,
-                _ => {}
-            }
-            j += 1;
-        }
-        let Some(close) = find_matching_brace(tokens, j) else {
+        let Some(open) = find_if_body_brace(tokens, i) else {
             return (false, tokens.len());
         };
-        let branch = &tokens[j + 1..close];
-        let branch_ok = if in_rsx {
-            element_has_accessible_child_text(branch)
-        } else {
-            eval_rust_value_expr(branch)
+        let Some(close) = find_matching_brace(tokens, open) else {
+            return (false, tokens.len());
         };
-        if !branch_ok {
+        if !eval_branch(&tokens[open + 1..close]) {
             all_ok = false;
         }
         i = close + 1;
@@ -736,17 +977,10 @@ fn eval_if_chain(tokens: &[Token], start: usize, in_rsx: bool) -> (bool, usize) 
                 i += 1;
                 continue;
             }
-            // Final `else { ... }`
             let Some(else_close) = find_matching_brace(tokens, i + 1) else {
                 return (false, tokens.len());
             };
-            let else_branch = &tokens[i + 2..else_close];
-            let else_ok = if in_rsx {
-                element_has_accessible_child_text(else_branch)
-            } else {
-                eval_rust_value_expr(else_branch)
-            };
-            if !else_ok {
+            if !eval_branch(&tokens[i + 2..else_close]) {
                 all_ok = false;
             }
             has_else = true;
@@ -759,10 +993,97 @@ fn eval_if_chain(tokens: &[Token], start: usize, in_rsx: bool) -> (bool, usize) 
     (all_ok && has_else, i)
 }
 
+/// Find the end of a `match` arm body starting at `body_start`, handling both
+/// comma-terminated arms and comma-less braced arms (`{ ... }`, `rsx! { ... }`,
+/// `if ... { ... } else { ... }`, `span { ... }`).
+fn scan_match_arm_body(arms: &[Token], body_start: usize) -> Option<(usize, usize)> {
+    // 1. Braced block `{ ... }`
+    if matches!(
+        arms.get(body_start).map(|t| &t.kind),
+        Some(TokenKind::LBrace)
+    ) {
+        let close = find_matching_brace(arms, body_start)?;
+        let mut next = close + 1;
+        if matches!(arms.get(next).map(|t| &t.kind), Some(TokenKind::Comma)) {
+            next += 1;
+        }
+        return Some((close + 1, next));
+    }
+
+    // 2. Braced macro call `rsx! { ... }` / `ident! { ... }`
+    if body_start + 2 < arms.len()
+        && matches!(arms[body_start].kind, TokenKind::Ident(_))
+        && matches!(arms[body_start + 1].kind, TokenKind::Other('!'))
+        && matches!(arms[body_start + 2].kind, TokenKind::LBrace)
+    {
+        let close = find_matching_brace(arms, body_start + 2)?;
+        let mut next = close + 1;
+        if matches!(arms.get(next).map(|t| &t.kind), Some(TokenKind::Comma)) {
+            next += 1;
+        }
+        return Some((close + 1, next));
+    }
+
+    // 3. `if ... { ... } [else { ... }]` arm (may omit trailing comma)
+    if matches!(arms.get(body_start).map(|t| &t.kind), Some(TokenKind::Ident(kw)) if kw == "if") {
+        let (_, end) = eval_if_chain_with(arms, body_start, |_| true);
+        let mut next = end;
+        if matches!(arms.get(next).map(|t| &t.kind), Some(TokenKind::Comma)) {
+            next += 1;
+        }
+        return Some((end, next));
+    }
+
+    // 4. Nested `match ... { ... }` arm (may omit trailing comma)
+    if matches!(arms.get(body_start).map(|t| &t.kind), Some(TokenKind::Ident(kw)) if kw == "match")
+    {
+        let (_, end) = eval_match_expr(arms, body_start);
+        let mut next = end;
+        if matches!(arms.get(next).map(|t| &t.kind), Some(TokenKind::Comma)) {
+            next += 1;
+        }
+        return Some((end, next));
+    }
+
+    // 5. Direct RSX element `span { ... }` (may omit trailing comma)
+    if body_start + 1 < arms.len()
+        && matches!(arms[body_start].kind, TokenKind::Ident(_))
+        && matches!(arms[body_start + 1].kind, TokenKind::LBrace)
+    {
+        let close = find_matching_brace(arms, body_start + 1)?;
+        let mut next = close + 1;
+        if matches!(arms.get(next).map(|t| &t.kind), Some(TokenKind::Comma)) {
+            next += 1;
+        }
+        return Some((close + 1, next));
+    }
+
+    // 6. Regular comma-terminated expression
+    let mut m = body_start;
+    let mut bd = 0usize;
+    let mut pd = 0usize;
+    let mut kd = 0usize;
+    while m < arms.len() {
+        match arms[m].kind {
+            TokenKind::LBrace => bd += 1,
+            TokenKind::RBrace => bd = bd.saturating_sub(1),
+            TokenKind::LParen => pd += 1,
+            TokenKind::RParen => pd = pd.saturating_sub(1),
+            TokenKind::LBracket => kd += 1,
+            TokenKind::RBracket => kd = kd.saturating_sub(1),
+            TokenKind::Comma if bd == 0 && pd == 0 && kd == 0 => break,
+            _ => {}
+        }
+        m += 1;
+    }
+    let next = if m < arms.len() { m + 1 } else { m };
+    Some((m, next))
+}
+
 /// Evaluate a `match expr { pat => body, ... }` expression.
 /// Inspects only the arm body after `=>` (never pattern strings before `=>`)
 /// and requires at least one arm with every arm rendering accessible text.
-fn eval_match_expr(tokens: &[Token], start: usize, in_rsx: bool) -> (bool, usize) {
+fn eval_match_expr(tokens: &[Token], start: usize) -> (bool, usize) {
     let mut paren_depth = 0usize;
     let mut bracket_depth = 0usize;
     let mut j = start + 1;
@@ -786,7 +1107,6 @@ fn eval_match_expr(tokens: &[Token], start: usize, in_rsx: bool) -> (bool, usize
     let mut all_ok = true;
 
     while k < arms.len() {
-        // Find top-level `=>` separating pattern from arm body.
         let mut bd = 0usize;
         let mut pd = 0usize;
         let mut kd = 0usize;
@@ -811,51 +1131,12 @@ fn eval_match_expr(tokens: &[Token], start: usize, in_rsx: bool) -> (bool, usize
             break;
         };
         let body_start = arrow_idx + 1;
-        // Arm body ends either after a braced block `{ ... }` (with optional comma)
-        // or at a top-level `,` or end of `arms`.
-        let (body_end, next_k) = if matches!(
-            arms.get(body_start).map(|t| &t.kind),
-            Some(TokenKind::LBrace)
-        ) {
-            let Some(arm_close) = find_matching_brace(arms, body_start) else {
-                return (false, close + 1);
-            };
-            let mut nk = arm_close + 1;
-            if matches!(arms.get(nk).map(|t| &t.kind), Some(TokenKind::Comma)) {
-                nk += 1;
-            }
-            (arm_close + 1, nk)
-        } else {
-            let mut m = body_start;
-            let mut b2 = 0usize;
-            let mut p2 = 0usize;
-            let mut k2 = 0usize;
-            while m < arms.len() {
-                match arms[m].kind {
-                    TokenKind::LBrace => b2 += 1,
-                    TokenKind::RBrace => b2 = b2.saturating_sub(1),
-                    TokenKind::LParen => p2 += 1,
-                    TokenKind::RParen => p2 = p2.saturating_sub(1),
-                    TokenKind::LBracket => k2 += 1,
-                    TokenKind::RBracket => k2 = k2.saturating_sub(1),
-                    TokenKind::Comma if b2 == 0 && p2 == 0 && k2 == 0 => break,
-                    _ => {}
-                }
-                m += 1;
-            }
-            let nk = if m < arms.len() { m + 1 } else { m };
-            (m, nk)
+        let Some((body_end, next_k)) = scan_match_arm_body(arms, body_start) else {
+            return (false, close + 1);
         };
 
         arm_count += 1;
-        let arm_body = &arms[body_start..body_end];
-        let arm_ok = if in_rsx {
-            // In RSX `match`, arms may be `rsx! { ... }`, `{ ... }`, or direct RSX.
-            eval_rust_value_expr(arm_body)
-        } else {
-            eval_rust_value_expr(arm_body)
-        };
-        if !arm_ok {
+        if !eval_rust_value_expr(&arms[body_start..body_end]) {
             all_ok = false;
         }
         k = next_k;
@@ -864,81 +1145,131 @@ fn eval_match_expr(tokens: &[Token], start: usize, in_rsx: bool) -> (bool, usize
     (arm_count > 0 && all_ok, close + 1)
 }
 
+/// Split a statement block at its last top-level `;` (at brace/paren/bracket
+/// depth 0) and return the tail expression slice.
+fn tail_expression(expr: &[Token]) -> &[Token] {
+    let mut bd = 0usize;
+    let mut pd = 0usize;
+    let mut kd = 0usize;
+    let mut last_semi = None;
+    for (idx, tok) in expr.iter().enumerate() {
+        match tok.kind {
+            TokenKind::LBrace => bd += 1,
+            TokenKind::RBrace => bd = bd.saturating_sub(1),
+            TokenKind::LParen => pd += 1,
+            TokenKind::RParen => pd = pd.saturating_sub(1),
+            TokenKind::LBracket => kd += 1,
+            TokenKind::RBracket => kd = kd.saturating_sub(1),
+            TokenKind::Other(';') if bd == 0 && pd == 0 && kd == 0 => last_semi = Some(idx),
+            _ => {}
+        }
+    }
+    match last_semi {
+        Some(idx) => &expr[idx + 1..],
+        None => expr,
+    }
+}
+
+/// Returns true if `expr` is a call (bare, path-qualified, or method) whose
+/// callee name indicates a decorative icon/logo/svg helper (e.g. `brand_logo()`,
+/// `crate::app::brand_logo()`, `icons::close_icon()`).
+fn is_icon_helper_call(expr: &[Token]) -> bool {
+    let Some(lparen) = expr
+        .iter()
+        .position(|t| matches!(t.kind, TokenKind::LParen))
+    else {
+        return false;
+    };
+    if lparen == 0 {
+        return false;
+    }
+    let prefix = &expr[..lparen];
+    if !prefix.iter().all(|t| {
+        matches!(
+            t.kind,
+            TokenKind::Ident(_) | TokenKind::Colon | TokenKind::Other('.')
+        )
+    }) {
+        return false;
+    }
+    if let TokenKind::Ident(fn_name) = &prefix[lparen - 1].kind {
+        let lower = fn_name.to_ascii_lowercase();
+        return lower.contains("icon") || lower.contains("logo") || lower.contains("svg");
+    }
+    false
+}
+
 /// Evaluate a Rust expression inside `{ ... }` or a `match` arm that renders
 /// into a button child.
 fn eval_rust_value_expr(expr: &[Token]) -> bool {
+    let expr = unwrap_grouped(expr);
     if expr.is_empty() {
         return false;
     }
 
-    // Unwrap a single outer `{ ... }` block.
-    if matches!(expr[0].kind, TokenKind::LBrace)
-        && find_matching_brace(expr, 0) == Some(expr.len() - 1)
-    {
-        return eval_rust_value_expr(&expr[1..expr.len() - 1]);
+    // If the block contains top-level statements (`let x = ...; tail`), evaluate
+    // ONLY the tail expression (so `{ let x = 1; if c { rsx! { "✕" } } else { rsx! { "Save" } } }`
+    // and `{ let x = 1; if show { rsx! { "Save" } } }` go through `eval_if_chain_with`).
+    let tail = tail_expression(expr);
+    if tail.len() != expr.len() {
+        return eval_rust_value_expr(tail);
     }
 
-    // `rsx! { ... }` anywhere at top level: evaluate the RSX body directly
-    // instead of scanning raw tokens (which would falsely accept `class: "icon"`).
+    if is_known_empty_or_none_expr(expr) {
+        return false;
+    }
+
+    // `rsx! { ... }` as the entire expression: evaluate the RSX body directly.
     if matches!(&expr[0].kind, TokenKind::Ident(id) if id == "rsx")
         && expr.len() >= 3
         && matches!(expr[1].kind, TokenKind::Other('!'))
         && matches!(expr[2].kind, TokenKind::LBrace)
-        && let Some(close) = find_matching_brace(expr, 2)
+        && find_matching_brace(expr, 2) == Some(expr.len() - 1)
     {
-        return element_has_accessible_child_text(&expr[3..close]);
+        return element_has_accessible_child_text(&expr[3..expr.len() - 1]);
     }
 
     // Conditional value expression: `{ if cond { "A" } else { "B" } }`
     if matches!(&expr[0].kind, TokenKind::Ident(kw) if kw == "if") {
-        let (ok, end) = eval_if_chain(expr, 0, false);
+        let (ok, end) = eval_if_chain_with(expr, 0, eval_rust_value_expr);
         return ok && end == expr.len();
     }
 
     // Match value expression: `{ match x { A => "Save", B => "Cancel" } }`
     if matches!(&expr[0].kind, TokenKind::Ident(kw) if kw == "match") {
-        let (ok, end) = eval_match_expr(expr, 0, false);
+        let (ok, end) = eval_match_expr(expr, 0);
         return ok && end == expr.len();
     }
 
-    // Block with statements followed by a tail expression (e.g. `let x = ...; rsx! { ... }`):
-    // if `rsx! { ... }` appears in the block, evaluate the last `rsx! { ... }` body.
-    if let Some(rsx_pos) = (0..expr.len().saturating_sub(2)).rev().find(|&idx| {
-        matches!(&expr[idx].kind, TokenKind::Ident(id) if id == "rsx")
-            && matches!(expr[idx + 1].kind, TokenKind::Other('!'))
-            && matches!(expr[idx + 2].kind, TokenKind::LBrace)
-    }) && let Some(close) = find_matching_brace(expr, rsx_pos + 2)
-    {
-        return element_has_accessible_child_text(&expr[rsx_pos + 3..close]);
-    }
-
-    // Single string literal child value: `{ "Save" }` vs `{ "✕" }`
-    if expr.len() == 1
-        && let TokenKind::Str(s) = &expr[0].kind
-    {
-        return string_has_accessible_text(s);
-    }
-
-    // Reject obvious icon/logo helper calls like `{brand_logo()}` or `{close_icon()}`
-    // that render SVG/symbols without text.
-    if expr.len() >= 3
-        && let TokenKind::Ident(fn_name) = &expr[0].kind
-        && matches!(expr[1].kind, TokenKind::LParen)
-        && {
-            let lower = fn_name.to_ascii_lowercase();
-            lower.contains("icon") || lower.contains("logo") || lower.contains("svg")
-        }
+    // Iterator pipelines (`.map(|...| rsx! { ... })`) can yield zero items.
+    if expr.iter().any(|t| {
+        matches!(&t.kind, TokenKind::Ident(m) if matches!(m.as_str(), "iter" | "into_iter" | "map" | "filter_map"))
+    }) && expr
+        .iter()
+        .any(|t| matches!(&t.kind, TokenKind::Ident(id) if id == "rsx"))
     {
         return false;
     }
 
-    // Direct RSX child element inside an arm (e.g. `span { "Save" }`):
+    // Single string literal child value: `{ "Save" }` vs `{ "✕" }`
+    if expr.len() == 1
+        && let TokenKind::Str { value, raw } = &expr[0].kind
+    {
+        return string_has_accessible_text(value, *raw);
+    }
+
+    // Reject obvious icon/logo/svg helper calls (`brand_logo()`, `crate::app::brand_logo()`).
+    if is_icon_helper_call(expr) {
+        return false;
+    }
+
+    // Direct RSX child element as the entire expression (e.g. `span { "Save" }`):
     if let TokenKind::Ident(tag) = &expr[0].kind
         && expr.len() >= 3
         && matches!(expr[1].kind, TokenKind::LBrace)
-        && let Some(close) = find_matching_brace(expr, 1)
+        && find_matching_brace(expr, 1) == Some(expr.len() - 1)
     {
-        let child_body = &expr[2..close];
+        let child_body = &expr[2..expr.len() - 1];
         if is_aria_hidden(child_body) {
             return false;
         }
@@ -952,7 +1283,46 @@ fn eval_rust_value_expr(expr: &[Token]) -> bool {
     expr.iter().any(|t| matches!(t.kind, TokenKind::Ident(_)))
         || expr
             .iter()
-            .any(|t| matches!(&t.kind, TokenKind::Str(s) if string_has_accessible_text(s)))
+            .any(|t| matches!(&t.kind, TokenKind::Str { value, raw } if string_has_accessible_text(value, *raw)))
+}
+
+/// Find the `{` opening a `for pat in iter { ... }` loop body, skipping struct
+/// patterns before `in` and closure braces inside `()` / `[]`.
+fn find_for_body_brace(tokens: &[Token], for_idx: usize) -> Option<usize> {
+    let mut j = for_idx + 1;
+    let mut seen_in = false;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut brace_depth = 0usize;
+    while j < tokens.len() {
+        match &tokens[j].kind {
+            TokenKind::LParen => paren_depth += 1,
+            TokenKind::RParen => paren_depth = paren_depth.saturating_sub(1),
+            TokenKind::LBracket => bracket_depth += 1,
+            TokenKind::RBracket => bracket_depth = bracket_depth.saturating_sub(1),
+            TokenKind::Ident(kw)
+                if !seen_in
+                    && kw == "in"
+                    && paren_depth == 0
+                    && bracket_depth == 0
+                    && brace_depth == 0 =>
+            {
+                seen_in = true;
+            }
+            TokenKind::LBrace if paren_depth == 0 && bracket_depth == 0 => {
+                if seen_in && brace_depth == 0 {
+                    return Some(j);
+                }
+                brace_depth += 1;
+            }
+            TokenKind::RBrace if paren_depth == 0 && bracket_depth == 0 => {
+                brace_depth = brace_depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    None
 }
 
 /// Returns true if an RSX element body contains accessible (non-aria-hidden)
@@ -963,7 +1333,7 @@ fn element_has_accessible_child_text(body: &[Token]) -> bool {
     let mut i = 0;
     while i < body.len() {
         // 1. Attribute assignment: `ident: expr,` or `"attr-name": expr,`
-        let is_attr = matches!(&body[i].kind, TokenKind::Ident(_) | TokenKind::Str(_))
+        let is_attr = matches!(&body[i].kind, TokenKind::Ident(_) | TokenKind::Str { .. })
             && i + 1 < body.len()
             && matches!(body[i + 1].kind, TokenKind::Colon)
             && !matches!(
@@ -976,8 +1346,8 @@ fn element_has_accessible_child_text(body: &[Token]) -> bool {
         }
 
         // 2. Direct string literal child: `"Save"`, `"{label}"`, `"✕"`
-        if let TokenKind::Str(s) = &body[i].kind {
-            if string_has_accessible_text(s) {
+        if let TokenKind::Str { value, raw } = &body[i].kind {
+            if string_has_accessible_text(value, *raw) {
                 return true;
             }
             i += 1;
@@ -990,7 +1360,7 @@ fn element_has_accessible_child_text(body: &[Token]) -> bool {
         //    - `for ... { ... }` may iterate zero times, so it does not guarantee a name.
         if let TokenKind::Ident(kw) = &body[i].kind {
             if kw == "if" {
-                let (ok, next) = eval_if_chain(body, i, true);
+                let (ok, next) = eval_if_chain_with(body, i, element_has_accessible_child_text);
                 if ok {
                     return true;
                 }
@@ -998,22 +1368,19 @@ fn element_has_accessible_child_text(body: &[Token]) -> bool {
                 continue;
             }
             if kw == "match" {
-                let (ok, next) = eval_match_expr(body, i, true);
+                let (ok, next) = eval_match_expr(body, i);
                 if ok {
                     return true;
                 }
                 i = next;
                 continue;
             }
-            if kw == "for" {
-                let mut j = i + 1;
-                while j < body.len() && !matches!(body[j].kind, TokenKind::LBrace) {
-                    j += 1;
-                }
-                if let Some(close) = find_matching_brace(body, j) {
-                    i = close + 1;
-                    continue;
-                }
+            if kw == "for"
+                && let Some(open) = find_for_body_brace(body, i)
+                && let Some(close) = find_matching_brace(body, open)
+            {
+                i = close + 1;
+                continue;
             }
         }
 
@@ -1065,11 +1432,9 @@ fn is_cfg_test_attr(attr_inner: &[Token]) -> bool {
         return false;
     }
     let cond = &attr_inner[2..attr_inner.len() - 1];
-    // `#[cfg(test)]`
     if cond.len() == 1 && matches!(&cond[0].kind, TokenKind::Ident(s) if s == "test") {
         return true;
     }
-    // `#[cfg(all(test, ...))]` (check top-level `test` argument inside `all(...)`)
     if cond.len() >= 3
         && matches!(&cond[0].kind, TokenKind::Ident(s) if s == "all")
         && matches!(cond[1].kind, TokenKind::LParen)
@@ -1098,7 +1463,8 @@ fn is_cfg_test_attr(attr_inner: &[Token]) -> bool {
 }
 
 /// Strip `#[cfg(test)]` and `#[cfg(all(test, ...))]` items (modules, functions,
-/// statements) from a token stream so only production UI code is audited.
+/// statements, fields, variants) from a token stream so only production UI code
+/// is audited without over-stripping past an enclosing `}`.
 fn strip_cfg_test_items(tokens: &[Token]) -> Vec<Token> {
     let mut out = Vec::with_capacity(tokens.len());
     let mut i = 0;
@@ -1110,8 +1476,7 @@ fn strip_cfg_test_items(tokens: &[Token]) -> Vec<Token> {
             && is_cfg_test_attr(&tokens[i + 2..attr_close])
         {
             let mut j = attr_close + 1;
-            // Skip any stacked outer attributes (`#[allow(...)]`, `#[test]`, etc.)
-            // immediately preceding the gated item.
+            // Skip stacked outer attributes (`#[allow(...)]`, `#[test]`, etc.).
             while j + 1 < tokens.len()
                 && matches!(tokens[j].kind, TokenKind::Other('#'))
                 && matches!(tokens[j + 1].kind, TokenKind::LBracket)
@@ -1122,20 +1487,33 @@ fn strip_cfg_test_items(tokens: &[Token]) -> Vec<Token> {
                     break;
                 }
             }
-            // Skip through the annotated item's balanced `{ ... }` or top-level `;`
-            // (tracking `()` and `[]` so `[u8; 32]` does not terminate early).
+            // Skip through the annotated item's balanced `{ ... }`, top-level `;`,
+            // or top-level `,` (for struct fields / enum variants / match arms),
+            // never crossing an enclosing `}` or `)`.
             let mut paren_depth = 0usize;
             let mut bracket_depth = 0usize;
             while j < tokens.len() {
                 match tokens[j].kind {
                     TokenKind::LParen => paren_depth += 1,
-                    TokenKind::RParen => paren_depth = paren_depth.saturating_sub(1),
+                    TokenKind::RParen => {
+                        if paren_depth == 0 {
+                            break;
+                        }
+                        paren_depth -= 1;
+                    }
                     TokenKind::LBracket => bracket_depth += 1,
                     TokenKind::RBracket => bracket_depth = bracket_depth.saturating_sub(1),
+                    TokenKind::RBrace if paren_depth == 0 && bracket_depth == 0 => {
+                        // Do not consume the enclosing block's closing `}`.
+                        break;
+                    }
+                    TokenKind::Comma if paren_depth == 0 && bracket_depth == 0 => {
+                        j += 1;
+                        break;
+                    }
                     TokenKind::LBrace if paren_depth == 0 && bracket_depth == 0 => {
                         if let Some(close) = find_matching_brace(tokens, j) {
                             j = close + 1;
-                            // Handle `#[cfg(test)] if cond { ... } else { ... }`.
                             while matches!(
                                 tokens.get(j).map(|t| &t.kind),
                                 Some(TokenKind::Ident(kw)) if kw == "else"
@@ -1175,26 +1553,28 @@ fn strip_cfg_test_items(tokens: &[Token]) -> Vec<Token> {
     out
 }
 
-fn is_control_or_decl_keyword(tok: Option<&TokenKind>) -> bool {
-    matches!(
-        tok,
-        Some(TokenKind::Ident(kw))
-            if matches!(
-                kw.as_str(),
-                "if" | "while" | "match" | "in" | "return" | "else" | "for" | "let" | "struct"
-                    | "enum" | "fn"
-            )
-    )
-}
-
-/// Audit a single Rust source string and return `(button_count, violations)`.
-fn audit_source(file: &str, src: &str) -> (usize, Vec<ButtonViolation>) {
-    let tokens = strip_cfg_test_items(&lex(src));
-    let mut button_count = 0usize;
-    let mut violations = Vec::new();
+/// Audit all `button { ... }` elements inside a single `rsx! { ... }` body,
+/// recursing into nested `rsx! { ... }` blocks and ignoring ordinary Rust code.
+fn audit_rsx_tokens(
+    file: &str,
+    tokens: &[Token],
+    button_count: &mut usize,
+    violations: &mut Vec<ButtonViolation>,
+) {
     let mut i = 0;
-
     while i < tokens.len() {
+        // Nested `rsx! { ... }` inside dynamic child expressions
+        if matches!(&tokens[i].kind, TokenKind::Ident(s) if s == "rsx")
+            && i + 2 < tokens.len()
+            && matches!(tokens[i + 1].kind, TokenKind::Other('!'))
+            && matches!(tokens[i + 2].kind, TokenKind::LBrace)
+            && let Some(close) = find_matching_brace(tokens, i + 2)
+        {
+            audit_rsx_tokens(file, &tokens[i + 3..close], button_count, violations);
+            i = close + 1;
+            continue;
+        }
+
         let prev = i
             .checked_sub(1)
             .and_then(|p| tokens.get(p))
@@ -1202,10 +1582,21 @@ fn audit_source(file: &str, src: &str) -> (usize, Vec<ButtonViolation>) {
         let is_button_el = matches!(&tokens[i].kind, TokenKind::Ident(s) if s == "button")
             && i + 1 < tokens.len()
             && matches!(tokens[i + 1].kind, TokenKind::LBrace)
-            && !matches!(prev, Some(TokenKind::Colon | TokenKind::Other('.')))
-            && !is_control_or_decl_keyword(prev);
-        if is_button_el && let Some(close) = find_matching_brace(&tokens, i + 1) {
-            button_count += 1;
+            && !matches!(
+                prev,
+                Some(TokenKind::Colon | TokenKind::Other('.' | '!' | '&' | '|'))
+            )
+            && !matches!(
+                prev,
+                Some(TokenKind::Ident(kw))
+                    if matches!(
+                        kw.as_str(),
+                        "if" | "while" | "match" | "in" | "return" | "else" | "for" | "let"
+                            | "struct" | "enum" | "fn"
+                    )
+            );
+        if is_button_el && let Some(close) = find_matching_brace(tokens, i + 1) {
+            *button_count += 1;
             let body = &tokens[i + 2..close];
             if !has_direct_aria_name(body) && !element_has_accessible_child_text(body) {
                 violations.push(ButtonViolation {
@@ -1215,6 +1606,37 @@ fn audit_source(file: &str, src: &str) -> (usize, Vec<ButtonViolation>) {
                         .to_string(),
                 });
             }
+            // Also scan inside the button body in case a nested `rsx!` exists.
+            audit_rsx_tokens(file, body, button_count, violations);
+            i = close + 1;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+/// Audit a single Rust source string by scanning every top-level `rsx! { ... }`
+/// macro invocation (ignoring ordinary Rust control flow like `if !button {}`).
+fn audit_source(file: &str, src: &str) -> (usize, Vec<ButtonViolation>) {
+    let tokens = strip_cfg_test_items(&lex(src));
+    let mut button_count = 0usize;
+    let mut violations = Vec::new();
+    let mut i = 0;
+
+    while i + 2 < tokens.len() {
+        if matches!(&tokens[i].kind, TokenKind::Ident(s) if s == "rsx")
+            && matches!(tokens[i + 1].kind, TokenKind::Other('!'))
+            && matches!(tokens[i + 2].kind, TokenKind::LBrace)
+            && let Some(close) = find_matching_brace(&tokens, i + 2)
+        {
+            audit_rsx_tokens(
+                file,
+                &tokens[i + 3..close],
+                &mut button_count,
+                &mut violations,
+            );
+            i = close + 1;
+            continue;
         }
         i += 1;
     }
@@ -1245,6 +1667,7 @@ fn declared_submodules(src: &str) -> Vec<String> {
 fn scanner_catches_unlabelled_icon_symbol_and_empty_buttons() {
     let bad = r#"
         fn view() -> Element {
+            let quotes = ['\'', '"'];
             rsx! {
                 button { class: "icon-btn danger", title: "Remove contact", "✕" }
                 button { class: "modal-x", onclick: close, "\u{2715}" }
@@ -1254,27 +1677,47 @@ fn scanner_catches_unlabelled_icon_symbol_and_empty_buttons() {
                 button { class: "icon-btn", "aria-label": "", "✕" }
                 button { class: "icon-btn", "aria-label": "   ", "✕" }
                 button { class: "icon-btn", "aria-label": None, "✕" }
+                button { class: "icon-btn", "aria-label": Option::None, "✕" }
+                button { class: "icon-btn", "aria-label": if show { "Close" }, "✕" }
+                button { class: "icon-btn", "aria-label": if cond { Some("Close") } else { None }, "✕" }
+                button { class: "icon-btn", "aria-label": cond.then_some("Close"), "✕" }
+                button { class: "icon-btn", "aria-label": String::new(), "✕" }
+                button { class: "icon-btn", "aria-labelledby": "\x20", "✕" }
                 button { span { "aria-hidden": "true", "Save" } }
                 button { span { aria_hidden: true, "Save" } }
+                button { span { "aria-hidden": Some("true"), "Save" } }
                 button { span { "aria-label": "Close", "✕" } }
                 button { { rsx! { span { class: "icon", "✕" } } } }
                 button { { rsx! { span { "aria-hidden": "true", "✕" } } } }
                 button { { if expanded { "▾" } else { "▸" } } }
+                button { { (if expanded { "Save" } else { "✕" }) } }
+                button { { let _x = 1; if loading { rsx! { "✕" } } else { rsx! { "Save" } } } }
+                button { { let _x = 1; if show { rsx! { "Save" } } } }
+                button { { items.iter().map(|i| rsx! { span { "{i}" } }) } }
                 button { if loading { "Loading" } else { "✕" } }
                 button { if show_label { "Save" } }
+                button { if let State::Loaded { a } = get_state() { "Save" } }
+                button { for Item { name } in items.iter().filter(|i| { i.ok }) { span { "{name}" } } }
                 button { match mode { "a" => "✕", _ => "✕" } }
+                button { match mode {
+                    Mode::A => rsx! { span { "Save" } }
+                    Mode::B => rsx! { span { "✕" } }
+                } }
                 button { class: ["icon-btn", "danger"].join(" "), "✕" }
                 button { "\x20" }
                 button { "\0" }
                 button { {brand_logo()} }
+                button { {crate::app::brand_logo()} }
+                button { {None} }
+                button { {"✕".to_string()} }
             }
         }
     "#;
     let (count, violations) = audit_source("bad.rs", bad);
-    assert_eq!(count, 21, "scanner must find all 21 bad buttons");
+    assert_eq!(count, 38, "scanner must find all 38 bad buttons");
     assert_eq!(
         violations.len(),
-        21,
+        38,
         "every bad button must fail: {violations:?}"
     );
 
@@ -1282,6 +1725,7 @@ fn scanner_catches_unlabelled_icon_symbol_and_empty_buttons() {
         // button { "✕" } inside a comment is ignored
         const IGNORED: &str = "button { \"✕\" }";
         const RAW_BYTES: &[u8] = br#"\"#;
+        const ESCAPED_QUOTES: [char; 2] = ['\'', '"'];
 
         #[cfg(test)]
         fn helper_with_array_sig(k: [u8; 32]) {
@@ -1296,7 +1740,7 @@ fn scanner_catches_unlabelled_icon_symbol_and_empty_buttons() {
         }
 
         fn view(button: bool) -> Element {
-            if button {
+            if !button && button {
                 let _ = 1;
             }
             rsx! {
@@ -1306,15 +1750,20 @@ fn scanner_catches_unlabelled_icon_symbol_and_empty_buttons() {
                 button { class: "modal-x", "aria-labelledby": "dlg-title", span { "aria-hidden": "true", "✕" } }
                 button { class: "fm-toggle", r#type: "button", role: "switch", "aria-label": "{label}", "aria-checked": "{on}" }
                 button { class: "btn", "Save" }
+                button { class: "btn", r"\n" }
                 button { class: "btn", if saved { "Saved" } else { "Save" } }
-                button { class: "btn", match mode { "a" => "Alpha", _ => "Beta" } }
+                button { class: "btn", match mode {
+                    Mode::A => rsx! { span { "Alpha" } }
+                    Mode::B => rsx! { span { "Beta" } }
+                } }
                 button { class: "btn", { rsx! { span { "Open" } } } }
                 button { class: "btn", img { alt: "Open menu", src: "icon.svg" } }
+                button { class: "btn", span { aria_hidden: true && hide, "Label" } }
             }
         }
     "##;
     let (good_count, good_violations) = audit_source("good.rs", good);
-    assert_eq!(good_count, 10, "expected exactly 10 production buttons");
+    assert_eq!(good_count, 12, "expected exactly 12 production buttons");
     assert!(
         good_violations.is_empty(),
         "labelled and text buttons must pass: {good_violations:?}"
@@ -1322,8 +1771,14 @@ fn scanner_catches_unlabelled_icon_symbol_and_empty_buttons() {
 }
 
 #[test]
-fn mid_file_cfg_test_does_not_skip_subsequent_production_buttons() {
+fn cfg_test_items_and_fields_do_not_skip_subsequent_production_buttons() {
     let src = r#"
+        struct Config {
+            #[cfg(test)]
+            test_only: bool,
+            live: bool,
+        }
+
         #[cfg(test)]
         mod mid_tests {
             fn t(a: [u8; 4]) {
@@ -1343,24 +1798,45 @@ fn mid_file_cfg_test_does_not_skip_subsequent_production_buttons() {
 }
 
 #[test]
-fn all_app_submodules_are_accounted_for_in_a11y_audit() {
+fn all_ui_modules_are_accounted_for_in_a11y_audit() {
+    // 1. Every submodule of `ui/src/app.rs` must be audited directly.
     let app_src = AUDITED_UI_SOURCES
         .iter()
         .find(|(name, _)| *name == "ui/src/app.rs")
         .expect("app.rs must be in AUDITED_UI_SOURCES")
         .1;
-    let mods = declared_submodules(app_src);
+    let app_mods = declared_submodules(app_src);
     assert!(
-        !mods.is_empty(),
+        !app_mods.is_empty(),
         "expected submodule declarations in ui/src/app.rs"
     );
-    for m in mods {
+    for m in app_mods {
         let audited_path = format!("ui/src/app/{m}.rs");
+        assert!(
+            AUDITED_UI_SOURCES.iter().any(|(p, _)| *p == audited_path),
+            "{audited_path} is not listed in AUDITED_UI_SOURCES in ui/src/a11y_audit.rs"
+        );
+    }
+
+    // 2. Every top-level module in `ui/src/lib.rs` must be audited or explicitly non-RSX.
+    for m in declared_submodules(include_str!("lib.rs")) {
+        let audited_path = format!("ui/src/{m}.rs");
         let in_audited = AUDITED_UI_SOURCES.iter().any(|(p, _)| *p == audited_path);
-        let in_non_rsx = NON_RSX_APP_MODULES.contains(&m.as_str());
+        let in_non_rsx = NON_RSX_LIB_MODULES.contains(&m.as_str());
         assert!(
             in_audited || in_non_rsx,
-            "ui/src/app/{m}.rs is not listed in AUDITED_UI_SOURCES or NON_RSX_APP_MODULES in ui/src/a11y_audit.rs"
+            "ui/src/{m}.rs is not listed in AUDITED_UI_SOURCES or NON_RSX_LIB_MODULES in ui/src/a11y_audit.rs"
+        );
+    }
+
+    // 3. Every submodule of `ui/src/v2/mod.rs` must be audited or explicitly non-RSX.
+    for m in declared_submodules(include_str!("v2/mod.rs")) {
+        let audited_path = format!("ui/src/v2/{m}.rs");
+        let in_audited = AUDITED_UI_SOURCES.iter().any(|(p, _)| *p == audited_path);
+        let in_non_rsx = NON_RSX_V2_MODULES.contains(&m.as_str());
+        assert!(
+            in_audited || in_non_rsx,
+            "ui/src/v2/{m}.rs is not listed in AUDITED_UI_SOURCES or NON_RSX_V2_MODULES in ui/src/a11y_audit.rs"
         );
     }
 }
@@ -1376,7 +1852,7 @@ fn every_ui_button_has_an_accessible_name_388() {
     }
 
     assert!(
-        total_buttons >= 50,
+        total_buttons >= 90,
         "audit scanned only {total_buttons} buttons; scanner may have drifted"
     );
     assert!(
