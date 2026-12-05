@@ -428,7 +428,7 @@ test.describe("Live node E2E", () => {
       ).toBeVisible();
       await appAfterReload
         .locator('[data-testid="fm-backup-modal"]')
-        .getByRole("button", { name: "Close" })
+        .getByRole("button", { name: "Close", exact: true })
         .click();
     } finally {
       stopPermissionPump();

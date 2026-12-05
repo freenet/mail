@@ -1570,7 +1570,7 @@ test.describe("Recovery key backup panel", () => {
     // Confirm, close, and check the stamp actually landed in Settings.
     await modal.locator('[data-testid="fm-backup-saved"]').click();
     await expect(modal.locator('[data-testid="fm-backup-saved-note"]')).toBeVisible();
-    await modal.getByRole("button", { name: "Close" }).click();
+    await modal.getByRole("button", { name: "Close", exact: true }).click();
     await expect(modal).toHaveCount(0);
     await selectIdentity(page, "address1");
     await openAccountSettings(page);
@@ -1590,7 +1590,7 @@ test.describe("Recovery key backup panel", () => {
     const modal = page.locator('[data-testid="fm-backup-modal"]');
     await modal.locator('[data-testid="fm-backup-reveal"]').click();
     const token = (await modal.locator('[data-testid="fm-backup-key"]').innerText()).trim();
-    await modal.getByRole("button", { name: "Close" }).click();
+    await modal.getByRole("button", { name: "Close", exact: true }).click();
 
     await page.locator('[data-testid="fm-id-restore"]').click();
     await page.locator('[data-testid="fm-restore-paste"]').fill(token);
@@ -1800,7 +1800,7 @@ test.describe("Recovery key backup panel", () => {
     await expect(modal.locator('[data-testid="fm-backup-status"]')).toContainText(
       "Downloading freenet-identity-address1.txt",
     );
-    await modal.getByRole("button", { name: "Close" }).click();
+    await modal.getByRole("button", { name: "Close", exact: true }).click();
 
     // A different identity's panel, straight away.
     await page

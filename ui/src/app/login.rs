@@ -1139,8 +1139,10 @@ pub(super) fn Identities() -> Element {
                         }
                     } else {
                         button {
+                            r#type: "button",
                             class: "icon-btn",
-                            title: "Rename this identity",
+                            title: format!("Rename {alias}"),
+                            "aria-label": format!("Rename {alias}"),
                             "data-testid": testid::FM_ID_RENAME,
                             onclick: {
                                 let current = alias.to_string();
@@ -1149,21 +1151,25 @@ pub(super) fn Identities() -> Element {
                                     rename_error.set(String::new());
                                 }
                             },
-                            "✎"
+                            span { "aria-hidden": "true", "✎" }
                         }
                         button {
+                            r#type: "button",
                             class: "icon-btn",
-                            title: "Back up this identity's recovery key",
+                            title: format!("Back up {alias}'s recovery key"),
+                            "aria-label": format!("Back up {alias}'s recovery key"),
                             "data-testid": testid::FM_ID_BACKUP,
                             onclick: move |_| {
                                 backup_saved.set(false);
                                 backup_open.set(true);
                             },
-                            "↓"
+                            span { "aria-hidden": "true", "↓" }
                         }
                         button {
+                            r#type: "button",
                             class: "icon-btn",
-                            title: "Share your address with someone",
+                            title: format!("Share {alias}'s address"),
+                            "aria-label": format!("Share {alias}'s address"),
                             "data-testid": testid::FM_ID_SHARE,
                             onclick: move |_| {
                                 let confirmed = Identity::get_alias(&unconfirmed_alias).map(|i| i.confirmed);
@@ -1172,18 +1178,20 @@ pub(super) fn Identities() -> Element {
                                     super::migration_view::Gate::Go => open_share.call(()),
                                 }
                             },
-                            "↗"
+                            span { "aria-hidden": "true", "↗" }
                         }
                         button {
+                            r#type: "button",
                             class: "icon-btn",
-                            title: "Delete this identity from this device",
+                            title: format!("Delete {alias}"),
+                            "aria-label": format!("Delete {alias}"),
                             "data-testid": testid::FM_ID_DELETE,
                             onclick: move |_| {
                                 delete_open.set(true);
                                 delete_input.set(String::new());
                                 delete_error.set(String::new());
                             },
-                            "🗑"
+                            span { "aria-hidden": "true", "🗑" }
                         }
                         button {
                             class: "btn btn-primary",
@@ -1459,7 +1467,14 @@ fn BackupKeyModal(
                 onclick: move |evt| { evt.stop_propagation(); },
                 div { class: "modal-head",
                     span { class: "modal-title", "Back up {alias_str}" }
-                    button { class: "modal-x", onclick: move |_| on_close.call(()), "✕" }
+                    button {
+                        r#type: "button",
+                        class: "modal-x",
+                        title: "Close dialog",
+                        "aria-label": "Close dialog",
+                        onclick: move |_| on_close.call(()),
+                        span { "aria-hidden": "true", "✕" }
+                    }
                 }
                 div { class: "modal-body",
                     crate::app::backup_panel::ExportedKeyPanel {
@@ -2359,7 +2374,14 @@ pub(super) fn ShareContactModal() -> Element {
                 onclick: move |ev| { ev.stop_propagation(); },
                 div { class: "modal-head",
                     span { class: "modal-title", "Share {alias}" }
-                    button { class: "modal-x", onclick: close, "✕" }
+                    button {
+                        r#type: "button",
+                        class: "modal-x",
+                        title: "Close dialog",
+                        "aria-label": "Close dialog",
+                        onclick: close,
+                        span { "aria-hidden": "true", "✕" }
+                    }
                 }
                 div { class: "modal-body",
                     p { class: "field-help", style: "margin: -4px 0 14px;",
@@ -2746,7 +2768,14 @@ pub(super) fn ImportContactForm() -> Element {
                 onclick: move |ev| { ev.stop_propagation(); },
                 div { class: "modal-head",
                     span { class: "modal-title", "Import contact" }
-                    button { class: "modal-x", onclick: cancel, "✕" }
+                    button {
+                        r#type: "button",
+                        class: "modal-x",
+                        title: "Close dialog",
+                        "aria-label": "Close dialog",
+                        onclick: cancel,
+                        span { "aria-hidden": "true", "✕" }
+                    }
                 }
                 div { class: "modal-body",
                     p { class: "field-help", style: "margin: -4px 0 14px;",
@@ -2963,7 +2992,14 @@ fn VerifyContactModal() -> Element {
                 onclick: move |ev| { ev.stop_propagation(); },
                 div { class: "modal-head",
                     span { class: "modal-title", "Mark contact verified" }
-                    button { class: "modal-x", onclick: close, "✕" }
+                    button {
+                        r#type: "button",
+                        class: "modal-x",
+                        title: "Close dialog",
+                        "aria-label": "Close dialog",
+                        onclick: close,
+                        span { "aria-hidden": "true", "✕" }
+                    }
                 }
                 div { class: "modal-body",
                     p { class: "field-help", style: "margin: -4px 0 14px;",
@@ -3125,15 +3161,17 @@ fn ContactsSection() -> Element {
                                     }
                                 }
                                 button {
+                                    r#type: "button",
                                     class: "icon-btn danger",
-                                    title: "Remove contact",
+                                    title: remove_contact_label(&del_alias),
+                                    "aria-label": remove_contact_label(&del_alias),
                                     "data-testid": "contact-remove",
                                     onclick: move |_| {
                                         actions.send(NodeAction::DeleteContact {
                                             alias: del_alias.clone(),
                                         });
                                     },
-                                    "✕"
+                                    span { "aria-hidden": "true", "✕" }
                                 }
                             }
                         }
@@ -3144,12 +3182,32 @@ fn ContactsSection() -> Element {
     }
 }
 
+fn remove_contact_label(alias: &str) -> String {
+    let trimmed = alias.trim();
+    if trimmed.is_empty() {
+        "Remove contact".to_string()
+    } else {
+        format!("Remove contact {trimmed}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         DOWNLOAD_GAP_MS, ImportContact, backup_filename, backup_stamp_after_create,
-        download_wait_ms, persisted_suggested_alias, sanitize_filename_stem,
+        download_wait_ms, persisted_suggested_alias, remove_contact_label, sanitize_filename_stem,
     };
+
+    #[test]
+    fn remove_contact_label_includes_trimmed_alias_and_falls_back_when_blank() {
+        assert_eq!(remove_contact_label("Alice"), "Remove contact Alice");
+        assert_eq!(
+            remove_contact_label("  Bob (work)  "),
+            "Remove contact Bob (work)"
+        );
+        assert_eq!(remove_contact_label(""), "Remove contact");
+        assert_eq!(remove_contact_label("   \t\n "), "Remove contact");
+    }
 
     /// Review #349 round 2: the gateway shell drops a download within 2s of
     /// the previous one, app-wide, so the gap is one rule for every caller.

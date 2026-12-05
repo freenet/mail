@@ -271,6 +271,7 @@ add/remove protocol.
 | App renders in sandboxed iframe | auto | offline: `app renders inside a sandboxed iframe` |
 | No overflow at 1280px | auto | offline: `no overflow at 1280px` |
 | Mobile viewport (Pixel 5 project) | auto (offline) / manual (iso) | offline runs Pixel 5 project; iso harness chromium-only |
+| Accessible names on all icon-only, close, and toggle buttons (#388) | auto | Rust static audit: `a11y_audit::every_ui_button_has_an_accessible_name_388`; offline Playwright: `ui/tests/button-accessibility.spec.ts` |
 
 ### Network / failure modes
 

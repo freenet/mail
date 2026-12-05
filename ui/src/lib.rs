@@ -21,6 +21,8 @@ compile_error!(
 
 extern crate core;
 
+#[cfg(test)]
+mod a11y_audit;
 pub(crate) mod address;
 pub(crate) mod aft;
 mod api;
