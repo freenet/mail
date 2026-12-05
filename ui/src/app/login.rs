@@ -1101,6 +1101,7 @@ pub(super) fn Identities() -> Element {
                         input {
                             class: "input",
                             style: "max-width:240px;",
+                            "aria-label": format!("New alias for {alias}"),
                             "data-testid": testid::FM_RENAME_INPUT,
                             value: "{draft}",
                             oninput: move |evt| { rename_draft.set(Some(evt.value())); },
@@ -1231,6 +1232,7 @@ pub(super) fn Identities() -> Element {
                         }
                         input {
                             class: "input",
+                            "aria-label": format!("Type {} to confirm deletion", delete_id.alias),
                             "data-testid": testid::FM_DELETE_CONFIRM_INPUT,
                             value: "{delete_input.read()}",
                             oninput: move |evt| { delete_input.set(evt.value()); },
@@ -1799,8 +1801,9 @@ pub(super) fn CreateAliasForm() -> Element {
                     "Generated locally. No server has seen this key."
                 }
                 div { class: "field", style: "margin-top:24px;",
-                    label { class: "field-label", "Alias" }
+                    label { class: "field-label", r#for: "create-alias-input", "Alias" }
                     input {
+                        id: "create-alias-input",
                         class: "input",
                         placeholder: "e.g. mira",
                         value: "{alias_input}",
@@ -1810,8 +1813,9 @@ pub(super) fn CreateAliasForm() -> Element {
                     span { class: "field-help", "Used as your local handle. Other people see only your fingerprint." }
                 }
                 div { class: "field",
-                    label { class: "field-label", "Description (optional)" }
+                    label { class: "field-label", r#for: "create-desc-input", "Description (optional)" }
                     input {
+                        id: "create-desc-input",
                         class: "input",
                         placeholder: "e.g. work",
                         value: "{description}",
@@ -2192,8 +2196,9 @@ fn ImportForm() -> Element {
                 }
             }
             div { class: "field",
-                label { class: "field-label", "Alias" }
+                label { class: "field-label", r#for: "restore-alias-input", "Alias" }
                 input {
+                    id: "restore-alias-input",
                     class: "input",
                     placeholder: "e.g. mira",
                     "data-testid": testid::FM_RESTORE_ALIAS,
@@ -2207,8 +2212,9 @@ fn ImportForm() -> Element {
                 }
             }
             div { class: "field",
-                label { class: "field-label", "Description (optional)" }
+                label { class: "field-label", r#for: "restore-desc-input", "Description (optional)" }
                 input {
+                    id: "restore-desc-input",
                     class: "input",
                     placeholder: "e.g. work",
                     value: "{description}",
@@ -2782,8 +2788,9 @@ pub(super) fn ImportContactForm() -> Element {
                         "Paste your contact's inbox address. We fetch their pubkeys from the inbox contract and show the fingerprint — confirm it through a separate channel before you tick the verify box."
                     }
                     div { class: "field",
-                        label { class: "field-label", "Inbox address" }
+                        label { class: "field-label", r#for: "import-address-input", "Inbox address" }
                         textarea {
+                            id: "import-address-input",
                             class: "textarea",
                             placeholder: "e.g. EqJ5YpEEV3XLqEvKWLQHFhGAac2qXzSUoE6k2zbdnXBr",
                             rows: "3",
@@ -2839,8 +2846,9 @@ pub(super) fn ImportContactForm() -> Element {
                         }
                     }
                     div { class: "field",
-                        label { class: "field-label", "Your local label (must be unique)" }
+                        label { class: "field-label", r#for: "import-alias-input", "Your local label (must be unique)" }
                         input {
+                            id: "import-alias-input",
                             class: "input",
                             placeholder: "e.g. Alice (work)",
                             value: "{local_alias}",
@@ -2848,8 +2856,9 @@ pub(super) fn ImportContactForm() -> Element {
                         }
                     }
                     div { class: "field",
-                        label { class: "field-label", "Description (optional)" }
+                        label { class: "field-label", r#for: "import-desc-input", "Description (optional)" }
                         input {
+                            id: "import-desc-input",
                             class: "input",
                             placeholder: "",
                             value: "{description}",
@@ -2860,11 +2869,13 @@ pub(super) fn ImportContactForm() -> Element {
                         label {
                             class: "{verify_check_class}",
                             "data-testid": testid::FM_VERIFY_CHECK,
-                            onclick: move |_| {
-                                let v = *verified.read();
-                                verified.set(!v);
-                            },
-                            div { class: "verify-box",
+                            input {
+                                r#type: "checkbox",
+                                class: "sr-only",
+                                checked: *verified.read(),
+                                onchange: move |evt| verified.set(evt.checked()),
+                            }
+                            div { class: "verify-box", "aria-hidden": "true",
                                 span { class: "tick", "✓" }
                             }
                             div { class: "verify-text",
@@ -3024,11 +3035,13 @@ fn VerifyContactModal() -> Element {
                     label {
                         class: "{check_class}",
                         "data-testid": testid::FM_VERIFY_CHECK,
-                        onclick: move |_| {
-                            let v = *confirmed.read();
-                            confirmed.set(!v);
-                        },
-                        div { class: "verify-box",
+                        input {
+                            r#type: "checkbox",
+                            class: "sr-only",
+                            checked: *confirmed.read(),
+                            onchange: move |evt| confirmed.set(evt.checked()),
+                        }
+                        div { class: "verify-box", "aria-hidden": "true",
                             span { class: "tick", "✓" }
                         }
                         div { class: "verify-text",

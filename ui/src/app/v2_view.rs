@@ -220,6 +220,7 @@ pub(crate) fn ScrAddress() -> Element {
                             textarea {
                                 class: "fm-input",
                                 "data-testid": testid::FM_V2_INVITE_TEXT,
+                                "aria-label": "Generated invite",
                                 readonly: true,
                                 style: "width: 100%; margin-top: 8px; min-height: 80px; font-family: monospace;",
                                 value: "{text}",
@@ -238,6 +239,7 @@ pub(crate) fn ScrAddress() -> Element {
                     input {
                         class: "fm-input",
                         "data-testid": testid::FM_V2_ADD_INPUT,
+                        "aria-label": "Contact address or invite",
                         placeholder: "name@address, or fmail-invite-1:\u{2026}",
                         value: "{add_input}",
                         oninput: move |ev| add_input.set(ev.value()),
@@ -245,6 +247,7 @@ pub(crate) fn ScrAddress() -> Element {
                     input {
                         class: "fm-input",
                         "data-testid": testid::FM_V2_ADD_NAME,
+                        "aria-label": "Contact name (optional)",
                         placeholder: "Your name for them (optional)",
                         value: "{add_name}",
                         oninput: move |ev| add_name.set(ev.value()),
@@ -454,12 +457,17 @@ fn PetnameForm(
         p => p.to_string(),
     };
     let blocked = *busy.read() || invalid.is_some() || taken;
+    let petname_id = format!(
+        "fm-v2-queue-petname-{}",
+        m.id.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
     rsx! {
         div { style: "width: 100%; display: flex; flex-direction: column; gap: 6px;",
-            label { style: "font-size: 12px;",
+            label { r#for: "{petname_id}", style: "font-size: 12px;",
                 "Save them as (your name for them; theirs is only a suggestion):"
             }
             input {
+                id: "{petname_id}",
                 class: "fm-input",
                 "data-testid": testid::FM_V2_QUEUE_PETNAME,
                 value: "{typed}",
@@ -752,6 +760,7 @@ fn GhostPanel(
                     select {
                         class: "fm-input",
                         "data-testid": testid::FM_V2_GHOST_PICKER,
+                        "aria-label": "Ghost Key",
                         disabled: chosen.is_none(),
                         onchange: {
                             let list = list.clone();

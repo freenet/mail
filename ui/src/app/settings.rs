@@ -115,8 +115,9 @@ pub(crate) fn SettingsShell() -> Element {
                 }
                 div { class: "fm-set-title", "Settings" }
                 button {
+                    r#type: "button",
                     class: "fm-set-ident",
-                    style: "all: unset; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer;",
+                    style: "background: none; border: 0; box-shadow: none; margin: 0; font: inherit; color: inherit; text-align: left; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer;",
                     "data-testid": "fm-settings-ident-switcher",
                     "aria-haspopup": "listbox",
                     "aria-expanded": "{switcher_open()}",
@@ -135,6 +136,7 @@ pub(crate) fn SettingsShell() -> Element {
                     div {
                         class: "fm-set-ident-pop",
                         role: "listbox",
+                        "aria-label": "Switch identity",
                         style: "border: 1px solid var(--line); border-radius: 10px; background: var(--bg-card); box-shadow: 0 8px 24px rgba(0,0,0,0.08); margin: 4px 0 12px; overflow: hidden;",
                         for (uid, row_alias, fp) in switcher_rows.iter() {
                             {
@@ -149,10 +151,11 @@ pub(crate) fn SettingsShell() -> Element {
                                 let row_fp = fp.clone();
                                 let bg = if is_active { "var(--bg-soft)" } else { "var(--bg-card)" };
                                 let style = format!(
-                                    "all: unset; display: flex; gap: 10px; align-items: center; width: 100%; padding: 8px 12px; cursor: pointer; background: {bg};",
+                                    "border: 0; font: inherit; color: inherit; text-align: left; display: flex; gap: 10px; align-items: center; width: 100%; padding: 8px 12px; cursor: pointer; background: {bg};",
                                 );
                                 rsx! {
                                     button {
+                                        r#type: "button",
                                         key: "{uid:?}",
                                         role: "option",
                                         "aria-selected": "{is_active}",
@@ -261,10 +264,12 @@ fn NavBlock(current: menu::SettingsScreen) -> Element {
                         };
                         rsx! {
                             button {
+                                r#type: "button",
                                 key: "{label}",
                                 class: "{class}",
                                 "data-testid": testid::FM_SETTINGS_NAV_ITEM,
                                 "data-screen": item.slug(),
+                                "aria-current": if is_active { Some("page") } else { None },
                                 onclick: move |_| menu_selection.write().open_settings(item),
                                 span { class: "glyph", "{glyph}" }
                                 span { class: "label", "{text}" }
@@ -529,7 +534,7 @@ fn ScrAccount() -> Element {
                 SettingRow {
                     label: "Alias",
                     help: "The handle others type to reach you. Bound to this identity's keys; cannot be changed without rotating.",
-                    control: rsx! { input { class: "fm-input mono", value: "{alias}", disabled: true, style: "width: 180px" } },
+                    control: rsx! { input { class: "fm-input mono", "aria-label": "Alias", value: "{alias}", disabled: true, style: "width: 180px" } },
                 }
                 SettingRow {
                     label: "Signature",
@@ -538,6 +543,7 @@ fn ScrAccount() -> Element {
                     control: rsx! {
                         textarea {
                             class: "fm-textarea",
+                            "aria-label": "Signature",
                             value: "{signature}",
                             oninput: on_signature,
                         }
@@ -1000,10 +1006,11 @@ fn ScrAft() -> Element {
                                     key: "{id}",
                                     class: "{cls}",
                                     r#type: "button",
-                                    style: "all: unset; display: flex; flex-direction: column; gap: 4px; cursor: pointer; border: 1px solid var(--line); border-radius: 11px; padding: 12px 12px 10px; background: var(--bg-card);",
+                                    style: "font: inherit; color: inherit; text-align: left; display: flex; flex-direction: column; gap: 4px; cursor: pointer; border: 1px solid var(--line); border-radius: 11px; padding: 12px 12px 10px; background: var(--bg-card);",
                                     "data-testid": "fm-aft-tier",
                                     "data-tier": "{id}",
                                     "data-active": "{active}",
+                                    "aria-pressed": if active { "true" } else { "false" },
                                     onclick: move |_| on_tier_click(id_str.clone()),
                                     div { class: "fm-tier-name", "{id}" }
                                     div { class: "fm-tier-rate", "{rate}" }
@@ -1022,6 +1029,7 @@ fn ScrAft() -> Element {
                         input {
                             class: "fm-input",
                             r#type: "number",
+                            "aria-label": "Token max age in days",
                             min: "1",
                             max: "730",
                             value: "{max_age_days}",
@@ -1117,6 +1125,7 @@ fn ScrInbox() -> Element {
                     control: rsx! {
                         select {
                             class: "fm-select",
+                            "aria-label": "Thread view",
                             "data-testid": testid::FM_THREAD_VIEW_SELECT,
                             value: "{thread_view_value}",
                             onchange: on_thread_view,
@@ -1225,6 +1234,7 @@ fn ScrContacts() -> Element {
                     input {
                         class: "fm-input",
                         placeholder: "Search contacts, fingerprints…",
+                        "aria-label": "Search contacts and fingerprints",
                         style: "flex: 1",
                         value: "{search.read()}",
                         oninput: move |ev| search.set(ev.value()),
@@ -1373,6 +1383,7 @@ fn ScrAppearance() -> Element {
                     control: rsx! {
                         select {
                             class: "fm-select",
+                            "aria-label": "Color theme",
                             value: "{theme_value}",
                             onchange: on_theme,
                             option { value: "auto", "auto" }
@@ -1387,6 +1398,7 @@ fn ScrAppearance() -> Element {
                     control: rsx! {
                         select {
                             class: "fm-select",
+                            "aria-label": "Density",
                             value: "{density_value}",
                             onchange: on_density,
                             option { value: "compact", "compact" }
@@ -1400,6 +1412,7 @@ fn ScrAppearance() -> Element {
                     control: rsx! {
                         select {
                             class: "fm-select",
+                            "aria-label": "Font size",
                             value: "{font_size_value}",
                             onchange: on_font_size,
                             option { value: "small", "small" }
@@ -1507,6 +1520,7 @@ fn ScrAdvanced() -> Element {
                         control: rsx! {
                             input {
                                 class: "fm-input",
+                                "aria-label": "Relay URL",
                                 style: "width: 320px",
                                 placeholder: "ws://127.0.0.1:7510",
                                 value: "{custom_relay_url}",
