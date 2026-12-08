@@ -51,10 +51,10 @@ async function expectFocusTrappedInDialog(page: Page, dialog: Locator) {
     )
     .toBe(true);
 
-  // 2. Locate the first and last rendered focusable controls in the dialog and
-  // prove BOTH wrap boundaries directly (last + Tab -> first, first + Shift+Tab -> last).
-  // This cannot pass vacuously even on large dialogs such as SettingsShell.
-  const bounds = await dialog.evaluate((dlg) => {
+  // 2. Locate the first and last rendered focusable controls in the dialog (using
+  // the exact same ancestor-display and collapsed-<details> rules as modal_a11y.rs)
+  // and prove BOTH wrap boundaries directly (last + Tab -> first, first + Shift+Tab -> last).
+  const queryScript = (dlg: Element, action: "focus-last" | "is-first" | "is-last") => {
     const sel =
       'button:not([disabled]), a[href], summary, input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
     const isRendered = (el: HTMLElement) => {
@@ -73,50 +73,28 @@ async function expectFocusTrappedInDialog(page: Page, dialog: Locator) {
       return true;
     };
     const all = Array.from(dlg.querySelectorAll<HTMLElement>(sel)).filter(isRendered);
-    return { count: all.length };
-  });
-  expect(bounds.count, "dialog must expose at least 2 focusable controls").toBeGreaterThanOrEqual(2);
+    if (action === "focus-last") {
+      if (all.length < 2) return { count: all.length, ok: false };
+      all[all.length - 1].focus();
+      return { count: all.length, ok: document.activeElement === all[all.length - 1] };
+    }
+    if (action === "is-first") {
+      return { count: all.length, ok: all.length >= 2 && document.activeElement === all[0] };
+    }
+    return { count: all.length, ok: all.length >= 2 && document.activeElement === all[all.length - 1] };
+  };
 
-  // Focus the last focusable control -> Tab must wrap to the first focusable control.
-  await dialog.evaluate((dlg) => {
-    const sel =
-      'button:not([disabled]), a[href], summary, input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
-    const all = Array.from(dlg.querySelectorAll<HTMLElement>(sel)).filter((el) => {
-      if (el.tabIndex < 0 || el.hidden || el.getAttribute("aria-hidden") === "true") return false;
-      if (el.closest("[inert], [hidden]")) return false;
-      const cs = getComputedStyle(el);
-      return cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse";
-    });
-    all[all.length - 1].focus();
-  });
+  const focusedLast = await dialog.evaluate(queryScript, "focus-last" as const);
+  expect(focusedLast.count, "dialog must expose at least 2 focusable controls").toBeGreaterThanOrEqual(2);
+  expect(focusedLast.ok, "precondition: last focusable control must accept focus before Tab").toBe(true);
+
   await page.keyboard.press("Tab");
-  const wrappedForward = await dialog.evaluate((dlg) => {
-    const sel =
-      'button:not([disabled]), a[href], summary, input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
-    const all = Array.from(dlg.querySelectorAll<HTMLElement>(sel)).filter((el) => {
-      if (el.tabIndex < 0 || el.hidden || el.getAttribute("aria-hidden") === "true") return false;
-      if (el.closest("[inert], [hidden]")) return false;
-      const cs = getComputedStyle(el);
-      return cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse";
-    });
-    return document.activeElement === all[0];
-  });
-  expect(wrappedForward, "Tab on last control must wrap to first control inside dialog").toBe(true);
+  const wrappedForward = await dialog.evaluate(queryScript, "is-first" as const);
+  expect(wrappedForward.ok, "Tab on last control must wrap to first control inside dialog").toBe(true);
 
-  // Shift+Tab from the first focusable control must wrap back to the last focusable control.
   await page.keyboard.press("Shift+Tab");
-  const wrappedBackward = await dialog.evaluate((dlg) => {
-    const sel =
-      'button:not([disabled]), a[href], summary, input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
-    const all = Array.from(dlg.querySelectorAll<HTMLElement>(sel)).filter((el) => {
-      if (el.tabIndex < 0 || el.hidden || el.getAttribute("aria-hidden") === "true") return false;
-      if (el.closest("[inert], [hidden]")) return false;
-      const cs = getComputedStyle(el);
-      return cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse";
-    });
-    return document.activeElement === all[all.length - 1];
-  });
-  expect(wrappedBackward, "Shift+Tab on first control must wrap to last control inside dialog").toBe(true);
+  const wrappedBackward = await dialog.evaluate(queryScript, "is-last" as const);
+  expect(wrappedBackward.ok, "Shift+Tab on first control must wrap to last control inside dialog").toBe(true);
 }
 
 test.describe("Dialogs, keyboard message rows, mobile drawer, landmarks, and live regions (freenet/mail#391)", () => {
@@ -299,7 +277,9 @@ test.describe("Dialogs, keyboard message rows, mobile drawer, landmarks, and liv
           page.locator("#fm-sidebar-nav").evaluate((el) => getComputedStyle(el).visibility),
         )
         .toBe("visible");
-      await page.locator('[data-testid="fm-compose-btn"]').focus();
+      const drawerComposeBtn = page.locator('[data-testid="fm-compose-btn"]');
+      await drawerComposeBtn.focus();
+      await expect(drawerComposeBtn).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(burger).toHaveAttribute("aria-expanded", "false");
       await expect(burger).toBeFocused();
@@ -353,8 +333,9 @@ test.describe("Dialogs, keyboard message rows, mobile drawer, landmarks, and liv
     await expect(archiveCard).toHaveAttribute("tabindex", "0");
     await expect(archiveCard).toHaveAttribute("role", "button");
     await archiveCard.focus();
+    await expect(archiveCard).toBeFocused();
     await page.keyboard.press("Space");
-    await expect(page.locator("h2.detail-subj")).toBeVisible();
+    await expect(page.locator("h2.detail-subj")).toContainText("Lunch tomorrow?");
 
     // 5. ComposeSheet: dialog ARIA, wrap-boundary Tab trap, assertive 8s Error toast live region
     // + dismiss click under pointer-events: none stack, autocomplete-first Escape, idempotent
@@ -400,6 +381,20 @@ test.describe("Dialogs, keyboard message rows, mobile drawer, landmarks, and liv
     } else {
       await expect(page.locator('[data-testid="fm-hamburger"]')).toBeFocused();
     }
+
+    // Closing ComposeSheet with unsent text auto-saved a draft; verify Enter activates fm-draft-card.
+    await openNav(page);
+    await page.locator('[data-testid="fm-folder-drafts"]').click();
+    const draftCard = page.locator('article[data-testid="fm-draft-card"]').first();
+    await expect(draftCard).toBeVisible();
+    await expect(draftCard).toHaveAttribute("tabindex", "0");
+    await expect(draftCard).toHaveAttribute("role", "button");
+    await draftCard.focus();
+    await expect(draftCard).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(composeSheet).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(composeSheet).toHaveCount(0);
 
     // Send a real message to address2 so Sent has a row and verify Space activation on fm-sent-card.
     await openNav(page);
@@ -456,7 +451,9 @@ test.describe("Dialogs, keyboard message rows, mobile drawer, landmarks, and liv
     // Identity switcher Escape from inside listbox option also closes only the listbox + restores focus.
     await identSwitcherBtn.click();
     await expect(identListbox).toBeVisible();
-    await identListbox.locator('[role="option"]').first().focus();
+    const firstIdentOption = identListbox.locator('[role="option"]').first();
+    await firstIdentOption.focus();
+    await expect(firstIdentOption).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(identListbox).toHaveCount(0);
     await expect(settingsDialog).toBeVisible();
@@ -486,6 +483,22 @@ test.describe("Dialogs, keyboard message rows, mobile drawer, landmarks, and liv
       .poll(() => page.locator("main.main").evaluate((el) => (el as HTMLElement).inert))
       .toBe(false);
     await expect(settingsBtn).toBeFocused();
+
+    // On mobile, opening SettingsShell from Sidebar Contacts closes the drawer and disables
+    // #fm-hamburger-btn while Settings is open; Escape must still restore focus to #fm-hamburger-btn
+    // once Topbar re-enables it.
+    if (testInfo.project.name === "mobile-chrome") {
+      await openNav(page);
+      const sidebarContacts = page.locator('[data-testid="fm-sidebar-contacts"]');
+      await sidebarContacts.focus();
+      await sidebarContacts.click();
+      await expect(settingsDialog).toBeVisible();
+      await expect(page.locator('[data-testid="fm-hamburger"]')).toBeDisabled();
+      await page.keyboard.press("Escape");
+      await expect(settingsDialog).toHaveCount(0);
+      await expect(page.locator('[data-testid="fm-hamburger"]')).toBeEnabled();
+      await expect(page.locator('[data-testid="fm-hamburger"]')).toBeFocused();
+    }
   });
 
   test("ConfirmIdentityPrompt stacked over ComposeSheet has dialog ARIA, wrap trap, and topmost-only Escape", async ({

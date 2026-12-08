@@ -1094,7 +1094,7 @@ pub(super) fn Identities() -> Element {
 
         rsx! {
             div { class: "id-row", "data-testid": testid::FM_ID_ROW, "data-alias": "{alias}",
-                div { class: "id-orb", "{initial}" }
+                div { class: "id-orb", "aria-hidden": "true", "{initial}" }
                 div { class: "id-meta",
                     if let Some(draft) = &*rename_draft.read() {
                         // Inline rename editor.

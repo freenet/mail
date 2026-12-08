@@ -53,6 +53,11 @@ mod stack {
         DIALOG_STACK.with(|s| s.borrow().last().copied() == Some(token))
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn has_open_dialog() -> bool {
+        DIALOG_STACK.with(|s| !s.borrow().is_empty())
+    }
+
     pub(super) fn acquire_inert(id: &'static str) -> bool {
         INERT_COUNTS.with(|m| {
             let mut map = m.borrow_mut();
@@ -361,8 +366,23 @@ pub(crate) fn use_dialog_a11y(
                     // On mobile, opening Compose/Settings from the off-canvas
                     // drawer closes the drawer (`visibility: hidden`), so
                     // restore focus to the visible hamburger button instead of
-                    // letting focus drop to `document.body`.
-                    focus_element_by_id("fm-hamburger-btn");
+                    // letting focus drop to `document.body`. When closing
+                    // `SettingsShell`, `Topbar` removes `disabled` on
+                    // `#fm-hamburger-btn` when Dioxus flushes edits right after
+                    // `use_drop`, so defer focus to a microtask if still disabled.
+                    let hamburger_disabled = win
+                        .document()
+                        .and_then(|d| d.get_element_by_id("fm-hamburger-btn"))
+                        .is_some_and(|btn| btn.has_attribute("disabled"));
+                    if hamburger_disabled {
+                        wasm_bindgen_futures::spawn_local(async {
+                            if !stack::has_open_dialog() {
+                                focus_element_by_id("fm-hamburger-btn");
+                            }
+                        });
+                    } else {
+                        focus_element_by_id("fm-hamburger-btn");
+                    }
                 }
             }
         });
@@ -375,7 +395,9 @@ mod tests {
 
     #[test]
     fn stacked_dialogs_route_only_to_topmost_and_pop_cleanly() {
+        assert!(!stack::has_open_dialog());
         let outer = stack::push_dialog();
+        assert!(stack::has_open_dialog());
         assert!(stack::is_topmost(outer));
 
         let inner = stack::push_dialog();
@@ -383,11 +405,13 @@ mod tests {
         assert!(stack::is_topmost(inner));
 
         stack::pop_dialog(inner);
+        assert!(stack::has_open_dialog());
         assert!(stack::is_topmost(outer));
         assert!(!stack::is_topmost(inner));
 
         stack::pop_dialog(outer);
         assert!(!stack::is_topmost(outer));
+        assert!(!stack::has_open_dialog());
     }
 
     #[test]

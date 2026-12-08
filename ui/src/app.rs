@@ -3571,6 +3571,7 @@ fn Topbar() -> Element {
                         placeholder: "Search",
                         "aria-label": "Search messages",
                         value: "{search}",
+                        disabled: settings_open,
                         "data-testid": testid::FM_SEARCH,
                         oninput: move |ev| { menu_selection.write().set_search(ev.value()); },
                     }
@@ -6771,7 +6772,7 @@ fn ComposeSheet() -> Element {
                         class: "sheet-x",
                         title: "Close",
                         "aria-label": "Close",
-                        onclick: move |_| { menu_selection.write().at_new_msg(); },
+                        onclick: move |_| { menu_selection.write().close_new_msg(); },
                         span { "aria-hidden": "true", "✕" }
                     }
                 }
@@ -7060,7 +7061,7 @@ fn ComposeSheet() -> Element {
                             class: "btn btn-ghost",
                             onclick: move |_| {
                                 delete_draft_now(());
-                                menu_selection.write().at_new_msg();
+                                menu_selection.write().close_new_msg();
                             },
                             "Discard"
                         }

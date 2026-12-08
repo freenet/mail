@@ -1159,12 +1159,8 @@ test.describe("Import contact verify-check (#52)", () => {
     await row.locator('[data-testid="contact-verify-badge"]').click();
     const verifyModal = page.locator('[data-testid="fm-verify-contact-modal"]');
     await expect(verifyModal).toBeVisible({ timeout: 5_000 });
-    // Close it so the rest of the test exercises the explicit Verify button.
-    await page.keyboard.press("Escape").catch(() => {});
-    await verifyModal
-      .locator(".modal-x")
-      .click()
-      .catch(() => {});
+    // Close it via Escape so the rest of the test exercises the explicit Verify button.
+    await page.keyboard.press("Escape");
     await expect(verifyModal).toBeHidden({ timeout: 5_000 });
 
     // Row also exposes an explicit Verify button while the badge is amber.

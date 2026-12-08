@@ -340,10 +340,9 @@ pub(crate) fn MigrationPanel(identities: Vec<(String, Addr)>) -> Element {
         if show_notice {
             div {
                 class: "field-help",
-                role: "status",
                 "data-testid": testid::FM_MIGRATION_NOTICE,
                 style: "margin-bottom:10px;",
-                p { "{notice_summary(&view.totals, view.rejected, view.in_progress)}" }
+                p { role: "status", "{notice_summary(&view.totals, view.rejected, view.in_progress)}" }
                 p { "{RETRY_DISCLOSURE}" }
                 for (alias, addr) in to_back_up {
                     button {
