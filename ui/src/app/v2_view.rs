@@ -154,17 +154,25 @@ pub(crate) fn ScrAddress() -> Element {
                         "Copy"
                     }
                 }
-                div {
-                    role: if status.error.is_some() { "alert" } else { "status" },
-                    style: "padding: 0 16px 12px; color: var(--ink3); font-size: 12px;",
-                    "data-testid": testid::FM_V2_INBOX_STATE,
-                    "data-ready": "{status.ready}",
-                    if let Some(e) = &status.error {
+                if let Some(e) = &status.error {
+                    div {
+                        role: "alert",
+                        style: "padding: 0 16px 12px; color: var(--ink3); font-size: 12px;",
+                        "data-testid": testid::FM_V2_INBOX_STATE,
+                        "data-ready": "{status.ready}",
                         "Your inbox is not ready: {e}"
-                    } else if status.ready {
-                        "Your inbox is on the network."
-                    } else {
-                        "Starting your inbox\u{2026}"
+                    }
+                } else {
+                    div {
+                        role: "status",
+                        style: "padding: 0 16px 12px; color: var(--ink3); font-size: 12px;",
+                        "data-testid": testid::FM_V2_INBOX_STATE,
+                        "data-ready": "{status.ready}",
+                        if status.ready {
+                            "Your inbox is on the network."
+                        } else {
+                            "Starting your inbox\u{2026}"
+                        }
                     }
                 }
             }
@@ -847,7 +855,7 @@ pub(crate) fn RecipientNote(
     let held = contacts::held(from, to_addr);
     let (name, warnings) = contacts::sender_name(&to_addr, label.as_deref());
     let body = match &*resolved.read() {
-        None => rsx! { span { "Looking up {name}\u{2026}" } },
+        None => rsx! { span { role: "status", "Looking up {name}\u{2026}" } },
         Some(Err(e)) => rsx! { span { class: "err", role: "alert", "{e}" } },
         Some(Ok(r)) => {
             let ghost = match r.quarantine {
@@ -869,7 +877,7 @@ pub(crate) fn RecipientNote(
                     }
                     GhostPanel { to: to_addr, min_usd, draft_id: draft_id.clone(), draft_saved, save_draft }
                 }
-                span {
+                span { role: "status",
                     match held {
                         PassState::Held => "Straight to their inbox (you hold their pass).",
                         PassState::Lapsed => "Your pass to them lapsed: this goes to their new-contacts queue.",
@@ -885,8 +893,6 @@ pub(crate) fn RecipientNote(
     };
     rsx! {
         div { class: "sheet-field",
-            role: "status",
-            "aria-live": "polite",
             "data-testid": testid::FM_V2_RECIPIENT_NOTE,
             // How many messages their inbox holds undrained, and how many
             // its owner drained: public state, which shows whether their
@@ -899,7 +905,7 @@ pub(crate) fn RecipientNote(
             span { "{name}" }
             {body}
             for w in warnings.iter() {
-                span { class: "warn", "data-testid": testid::FM_V2_LABEL_WARNING, "{name} {w}" }
+                span { class: "warn", role: "alert", "data-testid": testid::FM_V2_LABEL_WARNING, "{name} {w}" }
             }
         }
     }
@@ -912,14 +918,27 @@ pub(crate) fn LastOutcome(addr: Addr) -> Element {
         return rsx! {};
     };
     let (seq, text, delivered) = (outcome.0, outcome.1.clone(), outcome.2.delivered());
-    rsx! {
-        div { class: "info",
-            role: if delivered { "status" } else { "alert" },
-            "data-testid": testid::FM_V2_OUTCOME,
-            "data-delivered": "{delivered}",
-            "data-seq": "{seq}",
-            style: "margin: 8px 12px; font-size: 12px;",
-            "{text}"
+    if delivered {
+        rsx! {
+            div { class: "info",
+                role: "status",
+                "data-testid": testid::FM_V2_OUTCOME,
+                "data-delivered": "{delivered}",
+                "data-seq": "{seq}",
+                style: "margin: 8px 12px; font-size: 12px;",
+                "{text}"
+            }
+        }
+    } else {
+        rsx! {
+            div { class: "info",
+                role: "alert",
+                "data-testid": testid::FM_V2_OUTCOME,
+                "data-delivered": "{delivered}",
+                "data-seq": "{seq}",
+                style: "margin: 8px 12px; font-size: 12px;",
+                "{text}"
+            }
         }
     }
 }

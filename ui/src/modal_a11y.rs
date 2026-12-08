@@ -22,8 +22,17 @@ mod stack {
 
     thread_local! {
         static NEXT_TOKEN: Cell<u64> = const { Cell::new(1) };
+        static NEXT_DOM_ID: Cell<u64> = const { Cell::new(1) };
         static DIALOG_STACK: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
         static INERT_COUNTS: RefCell<HashMap<&'static str, usize>> = RefCell::new(HashMap::new());
+    }
+
+    pub(super) fn next_dom_id() -> u64 {
+        NEXT_DOM_ID.with(|n| {
+            let cur = n.get();
+            n.set(cur + 1);
+            cur
+        })
     }
 
     pub(super) fn push_dialog() -> u64 {
@@ -98,15 +107,68 @@ pub(crate) fn focus_element_by_id(id: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn focus_element_by_id(_id: &str) {}
 
+/// Allocate a mount-unique DOM id with the given prefix so per-row modals
+/// (such as `BackupKeyModal`) never collide on `id` if two mount concurrently.
+pub(crate) fn unique_dialog_id(prefix: &str) -> String {
+    #[cfg(any(target_arch = "wasm32", test))]
+    {
+        format!("{prefix}-{}", stack::next_dom_id())
+    }
+    #[cfg(not(any(target_arch = "wasm32", test)))]
+    {
+        prefix.to_string()
+    }
+}
+
+/// Check whether `el` is visually rendered and reachable for keyboard focus
+/// (neither `hidden`, `inert`, `display: none` on self or any ancestor,
+/// `visibility: hidden`/`collapse`, nor inside a collapsed `<details>` body).
+#[cfg(target_arch = "wasm32")]
+fn is_element_rendered(win: &web_sys::Window, el: &web_sys::HtmlElement) -> bool {
+    if el.hidden()
+        || el.get_attribute("aria-hidden").as_deref() == Some("true")
+        || el.closest("[inert], [hidden]").ok().flatten().is_some()
+    {
+        return false;
+    }
+    if let Ok(Some(cs)) = win.get_computed_style(el) {
+        let disp = cs.get_property_value("display").unwrap_or_default();
+        let vis = cs.get_property_value("visibility").unwrap_or_default();
+        if disp == "none" || vis == "hidden" || vis == "collapse" {
+            return false;
+        }
+    }
+    let mut prev: web_sys::Element = el.clone().into();
+    let mut cur = prev.parent_element();
+    while let Some(parent) = cur {
+        if let Ok(Some(cs)) = win.get_computed_style(&parent) {
+            let disp = cs.get_property_value("display").unwrap_or_default();
+            if disp == "none" {
+                return false;
+            }
+        }
+        if parent.tag_name().eq_ignore_ascii_case("DETAILS")
+            && !parent.has_attribute("open")
+            && !prev.tag_name().eq_ignore_ascii_case("SUMMARY")
+        {
+            return false;
+        }
+        prev = parent;
+        cur = prev.parent_element();
+    }
+    true
+}
+
 /// Attach stacked-dialog `Tab`/`Shift+Tab` focus trapping, `Escape` dismissal,
 /// initial focus entry, optional background `inert` refcounting, and opener
 /// focus restoration to the dialog element with DOM id `dialog_id`.
 pub(crate) fn use_dialog_a11y(
-    dialog_id: &'static str,
+    dialog_id: impl Into<String>,
     on_close: EventHandler<()>,
     escape_blocked: Option<Signal<bool>>,
     inert_target_id: Option<&'static str>,
 ) {
+    let dialog_id = dialog_id.into();
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = (dialog_id, on_close, escape_blocked, inert_target_id);
@@ -147,12 +209,13 @@ pub(crate) fn use_dialog_a11y(
         // Move focus into the dialog container on first mount if a child did
         // not already take focus.
         let mut did_initial_focus = use_signal(|| false);
+        let effect_dialog_id = dialog_id.clone();
         use_effect(move || {
             if *did_initial_focus.peek() {
                 return;
             }
             if let Some(doc) = web_sys::window().and_then(|w| w.document())
-                && let Some(dialog) = doc.get_element_by_id(dialog_id)
+                && let Some(dialog) = doc.get_element_by_id(&effect_dialog_id)
             {
                 did_initial_focus.set(true);
                 let active_in_dialog = doc
@@ -167,13 +230,15 @@ pub(crate) fn use_dialog_a11y(
 
         let listener_slot: KeydownListenerSlot = use_hook(|| {
             let slot: KeydownListenerSlot = Rc::new(RefCell::new(None));
+            let listener_dialog_id = dialog_id.clone();
             let selector = format!(
-                "#{dialog_id} button:not([disabled]), \
-                 #{dialog_id} a[href], \
-                 #{dialog_id} input:not([disabled]):not([type=\"hidden\"]), \
-                 #{dialog_id} textarea:not([disabled]), \
-                 #{dialog_id} select:not([disabled]), \
-                 #{dialog_id} [tabindex]:not([tabindex=\"-1\"])"
+                "#{listener_dialog_id} button:not([disabled]), \
+                 #{listener_dialog_id} a[href], \
+                 #{listener_dialog_id} summary, \
+                 #{listener_dialog_id} input:not([disabled]):not([type=\"hidden\"]), \
+                 #{listener_dialog_id} textarea:not([disabled]), \
+                 #{listener_dialog_id} select:not([disabled]), \
+                 #{listener_dialog_id} [tabindex]:not([tabindex=\"-1\"])"
             );
 
             let closure = Closure::wrap(Box::new(move |ev: web_sys::KeyboardEvent| {
@@ -182,7 +247,7 @@ pub(crate) fn use_dialog_a11y(
                 }
                 let key = ev.key();
                 if key == "Escape" {
-                    if escape_blocked.is_none_or(|sig| !*sig.peek()) {
+                    if !ev.repeat() && escape_blocked.is_none_or(|sig| !*sig.peek()) {
                         ev.prevent_default();
                         on_close.call(());
                     }
@@ -197,7 +262,7 @@ pub(crate) fn use_dialog_a11y(
                 let Some(doc) = win.document() else {
                     return;
                 };
-                let Some(dialog) = doc.get_element_by_id(dialog_id) else {
+                let Some(dialog) = doc.get_element_by_id(&listener_dialog_id) else {
                     return;
                 };
                 let Ok(nodes) = doc.query_selector_all(&selector) else {
@@ -211,19 +276,8 @@ pub(crate) fn use_dialog_a11y(
                     let Ok(el) = node.dyn_into::<web_sys::HtmlElement>() else {
                         continue;
                     };
-                    if el.tab_index() < 0
-                        || el.hidden()
-                        || el.get_attribute("aria-hidden").as_deref() == Some("true")
-                        || el.closest("[inert], [hidden]").ok().flatten().is_some()
-                    {
+                    if el.tab_index() < 0 || !is_element_rendered(&win, &el) {
                         continue;
-                    }
-                    if let Ok(Some(cs)) = win.get_computed_style(&el) {
-                        let disp = cs.get_property_value("display").unwrap_or_default();
-                        let vis = cs.get_property_value("visibility").unwrap_or_default();
-                        if disp == "none" || vis == "hidden" || vis == "collapse" {
-                            continue;
-                        }
                     }
                     focusables.push(el);
                 }
@@ -253,7 +307,11 @@ pub(crate) fn use_dialog_a11y(
                 if let Some(active_el) = active {
                     let active_node: &web_sys::Node = active_el.as_ref();
                     let dialog_node: &web_sys::Node = dialog.as_ref();
-                    if active_node == dialog_node {
+                    let active_is_focusable = focusables.iter().any(|f| {
+                        let f_node: &web_sys::Node = f.as_ref();
+                        f_node == active_node
+                    });
+                    if active_node == dialog_node || !active_is_focusable {
                         ev.prevent_default();
                         let target = if ev.shift_key() { last } else { first };
                         let _ = target.focus();
@@ -294,8 +352,18 @@ pub(crate) fn use_dialog_a11y(
             }
             if let Some(el) = opener
                 && el.is_connected()
+                && let Some(win) = web_sys::window()
             {
-                let _ = el.focus();
+                let is_disabled = el.has_attribute("disabled");
+                if !is_disabled && is_element_rendered(&win, &el) {
+                    let _ = el.focus();
+                } else if el.closest("#fm-sidebar-nav").ok().flatten().is_some() {
+                    // On mobile, opening Compose/Settings from the off-canvas
+                    // drawer closes the drawer (`visibility: hidden`), so
+                    // restore focus to the visible hamburger button instead of
+                    // letting focus drop to `document.body`.
+                    focus_element_by_id("fm-hamburger-btn");
+                }
             }
         });
     }
@@ -303,7 +371,7 @@ pub(crate) fn use_dialog_a11y(
 
 #[cfg(test)]
 mod tests {
-    use super::stack;
+    use super::{stack, unique_dialog_id};
 
     #[test]
     fn stacked_dialogs_route_only_to_topmost_and_pop_cleanly() {
@@ -323,12 +391,41 @@ mod tests {
     }
 
     #[test]
+    fn out_of_order_and_unknown_dialog_pops_preserve_topmost() {
+        let outer = stack::push_dialog();
+        let inner = stack::push_dialog();
+        // Popping an unknown token is a no-op.
+        stack::pop_dialog(u64::MAX);
+        assert!(stack::is_topmost(inner));
+        // Popping outer before inner keeps inner topmost.
+        stack::pop_dialog(outer);
+        assert!(stack::is_topmost(inner));
+        // Popping outer again is a safe no-op.
+        stack::pop_dialog(outer);
+        assert!(stack::is_topmost(inner));
+        stack::pop_dialog(inner);
+        assert!(!stack::is_topmost(inner));
+    }
+
+    #[test]
     fn inert_refcount_sets_on_first_and_clears_on_last() {
-        const TARGET: &str = "test-inert-target";
-        assert!(stack::acquire_inert(TARGET));
-        assert!(!stack::acquire_inert(TARGET));
-        assert!(!stack::release_inert(TARGET));
-        assert!(stack::release_inert(TARGET));
-        assert!(!stack::release_inert(TARGET));
+        const TARGET_A: &str = "test-inert-target-a";
+        const TARGET_B: &str = "test-inert-target-b";
+        assert!(stack::acquire_inert(TARGET_A));
+        assert!(stack::acquire_inert(TARGET_B));
+        assert!(!stack::acquire_inert(TARGET_A));
+        // Releasing B clears B without affecting A.
+        assert!(stack::release_inert(TARGET_B));
+        assert!(!stack::release_inert(TARGET_A));
+        assert!(stack::release_inert(TARGET_A));
+        assert!(!stack::release_inert(TARGET_A));
+    }
+
+    #[test]
+    fn unique_dialog_ids_are_distinct() {
+        let a = unique_dialog_id("fm-backup-key-dialog");
+        let b = unique_dialog_id("fm-backup-key-dialog");
+        assert_ne!(a, b);
+        assert!(a.starts_with("fm-backup-key-dialog-"));
     }
 }

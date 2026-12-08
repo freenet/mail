@@ -1520,7 +1520,9 @@ fn BackupKeyModal(
     // backdrop. Selecting the key by hand and releasing the mouse outside
     // the dialog produces a click on the veil; that must not close it.
     let mut pressed_on_veil = use_signal(|| false);
-    crate::modal_a11y::use_dialog_a11y("fm-backup-key-dialog", on_close, None, None);
+    let dialog_id = use_hook(|| crate::modal_a11y::unique_dialog_id("fm-backup-key-dialog"));
+    let title_id = format!("{dialog_id}-title");
+    crate::modal_a11y::use_dialog_a11y(dialog_id.clone(), on_close, None, None);
     rsx! {
         div { class: "veil",
             onmousedown: move |_| pressed_on_veil.set(true),
@@ -1531,11 +1533,11 @@ fn BackupKeyModal(
                 pressed_on_veil.set(false);
             },
             div {
-                id: "fm-backup-key-dialog",
+                id: "{dialog_id}",
                 class: "modal",
                 role: "dialog",
                 "aria-modal": "true",
-                "aria-labelledby": "fm-backup-key-title",
+                "aria-labelledby": "{title_id}",
                 tabindex: "-1",
                 "data-testid": testid::FM_BACKUP_MODAL,
                 onmousedown: move |evt| {
@@ -1544,7 +1546,7 @@ fn BackupKeyModal(
                 },
                 onclick: move |evt| { evt.stop_propagation(); },
                 div { class: "modal-head",
-                    span { id: "fm-backup-key-title", class: "modal-title", "Back up {alias_str}" }
+                    span { id: "{title_id}", class: "modal-title", "Back up {alias_str}" }
                     button {
                         r#type: "button",
                         class: "modal-x",
@@ -1760,23 +1762,36 @@ pub(super) fn CreateAliasForm() -> Element {
             None
         };
 
+    // Restore focus to the Discard button after Cancel/Escape closes
+    // DiscardBackupConfirmDialog and remounts the Reveal stage.
+    let mut restore_discard_focus = use_signal(|| false);
+    use_effect(move || {
+        if *restore_discard_focus.read() && !*discard_confirm_open.read() {
+            restore_discard_focus.set(false);
+            crate::modal_a11y::focus_element_by_id("fm-create-discard-btn");
+        }
+    });
+
     rsx! {
         if *discard_confirm_open.read() {
             // ── Orphan-keyfile confirmation dialog ───────────────────
             DiscardBackupConfirmDialog {
-                on_cancel: move |_| discard_confirm_open.set(false),
+                on_cancel: move |_| {
+                    restore_discard_focus.set(true);
+                    discard_confirm_open.set(false);
+                },
                 on_discard: do_discard,
             }
         } else if let Some(words) = words_opt {
             // ── Reveal stage ────────────────────────────────────────
             div { class: "card",
-                h2 { class: "display md italic", "Your fingerprint" }
+                h1 { class: "display md italic", "Your fingerprint" }
                 p { class: "lede",
                     "Six words. Same value, every time. Read these to a contact through a separate channel before they trust your address."
                 }
                 div { class: "verify-words",
                     div { class: "verify-words-label",
-                        span { class: "pulse-dot" }
+                        span { class: "pulse-dot", "aria-hidden": "true" }
                         "Six-word fingerprint"
                     }
                     div { class: "verify-words-grid",
@@ -1791,7 +1806,7 @@ pub(super) fn CreateAliasForm() -> Element {
                     }
                 }
                 div { class: "nudge",
-                    span { class: "nudge-icon", "⚠" }
+                    span { class: "nudge-icon", "aria-hidden": "true", "⚠" }
                     div { class: "nudge-text",
                         strong { "Back up the key before you continue." }
                         " Keys are stored in your local Freenet node's delegate — losing the node's data dir destroys them. Save the recovery key in a password manager to migrate or recover."
@@ -1832,6 +1847,7 @@ pub(super) fn CreateAliasForm() -> Element {
                         class: "btn btn-ghost",
                         "data-testid": testid::FM_CREATE_DISCARD,
                         "data-key-exported": "{key_exported}",
+                        id: "fm-create-discard-btn",
                         "data-copies-in-flight": "{copies_in_flight}",
                         onclick: on_discard_click,
                         "Discard"
@@ -1856,7 +1872,7 @@ pub(super) fn CreateAliasForm() -> Element {
         } else {
             // ── Form stage ──────────────────────────────────────────
             div { class: "card",
-                h2 { class: "display md italic", "New identity" }
+                h1 { class: "display md italic", "New identity" }
                 p { class: "lede",
                     "Generated locally. No server has seen this key."
                 }
@@ -1932,7 +1948,7 @@ fn FirstRunCards() -> Element {
     let mut import_form = use_context::<Signal<ImportId>>();
     rsx! {
         div { style: "display:flex; flex-direction:column; align-items:center; gap:18px; text-align:center; margin-bottom:8px;",
-            div { class: "glyph", "✉" }
+            div { class: "glyph", "aria-hidden": "true", "✉" }
             h1 { class: "display lg italic", style: "max-width:32ch;",
                 "A quiet inbox you keep, in the open."
             }
@@ -1948,7 +1964,7 @@ fn FirstRunCards() -> Element {
                     import_form.write().0 = false;
                     user.write().identified = true;
                 },
-                span { class: "action-icon", "✚" }
+                span { class: "action-icon", "aria-hidden": "true", "✚" }
                 span { class: "action-title", "Create new identity" }
                 span { class: "action-desc",
                     "Generate a fresh keypair locally. Pick an alias and back up the key before you go further."
@@ -1958,7 +1974,7 @@ fn FirstRunCards() -> Element {
                 class: "action-card",
                 "data-testid": testid::FM_ACTION_IMPORT,
                 onclick: move |_| { import_form.write().0 = true; },
-                span { class: "action-icon", "↥" }
+                span { class: "action-icon", "aria-hidden": "true", "↥" }
                 span { class: "action-title", "Restore from backup" }
                 span { class: "action-desc",
                     "Paste your recovery key, or upload a backup file you exported earlier."
@@ -2113,7 +2129,7 @@ fn ImportForm() -> Element {
 
     rsx! {
         div { class: "card",
-            h2 { class: "display md italic", "Restore identity" }
+            h1 { class: "display md italic", "Restore identity" }
             p { class: "lede",
                 "Paste the recovery key from your password manager, or upload a backup file you exported earlier. The keys never leave this browser."
             }
@@ -2282,7 +2298,7 @@ fn ImportForm() -> Element {
                 }
             }
             div { class: "nudge",
-                span { class: "nudge-icon", "⚠" }
+                span { class: "nudge-icon", "aria-hidden": "true", "⚠" }
                 div { class: "nudge-text",
                     strong { "Recovery keys and backup files are private keys." }
                     " Keep yours in a password manager, and delete loose copies such as downloads once it's safely stored."
@@ -2428,15 +2444,11 @@ pub(super) fn ShareContactModal() -> Element {
         copied.set(None);
     };
 
-    crate::modal_a11y::use_dialog_a11y(
-        "fm-share-contact-dialog",
-        EventHandler::new(move |_| {
-            share_contact_form.write().0 = false;
-            copied.set(None);
-        }),
-        None,
-        None,
-    );
+    let on_close_share = use_callback(move |_| {
+        share_contact_form.write().0 = false;
+        copied.set(None);
+    });
+    crate::modal_a11y::use_dialog_a11y("fm-share-contact-dialog", on_close_share, None, None);
 
     rsx! {
         div { class: "veil",
@@ -2835,19 +2847,15 @@ pub(super) fn ImportContactForm() -> Element {
         "verify-check"
     };
 
-    crate::modal_a11y::use_dialog_a11y(
-        "fm-import-contact-dialog",
-        EventHandler::new(move |_| {
-            #[cfg(feature = "use-node")]
-            if let Some(addr) = pending_address.read().clone() {
-                crate::api::contact_import::cancel(&addr);
-            }
-            *import_contact_form.write() = ImportContact::default();
-            error_msg.set(String::new());
-        }),
-        None,
-        None,
-    );
+    let on_close_import = use_callback(move |_| {
+        #[cfg(feature = "use-node")]
+        if let Some(addr) = pending_address.read().clone() {
+            crate::api::contact_import::cancel(&addr);
+        }
+        *import_contact_form.write() = ImportContact::default();
+        error_msg.set(String::new());
+    });
+    crate::modal_a11y::use_dialog_a11y("fm-import-contact-dialog", on_close_import, None, None);
 
     rsx! {
         div { class: "veil",
@@ -3074,15 +3082,11 @@ fn VerifyContactModal() -> Element {
     let actions = use_coroutine_handle::<NodeAction>();
     let mut confirmed = use_signal(|| false);
 
-    crate::modal_a11y::use_dialog_a11y(
-        "fm-verify-contact-dialog",
-        EventHandler::new(move |_| {
-            verify_pending.write().0 = None;
-            confirmed.set(false);
-        }),
-        None,
-        None,
-    );
+    let on_close_verify = use_callback(move |_| {
+        verify_pending.write().0 = None;
+        confirmed.set(false);
+    });
+    crate::modal_a11y::use_dialog_a11y("fm-verify-contact-dialog", on_close_verify, None, None);
 
     let pending = verify_pending.read().0.clone();
     let Some(contact) = pending else {
@@ -3214,7 +3218,7 @@ fn ContactsSection() -> Element {
         }
         if contacts.is_empty() {
             div { class: "empty-state",
-                div { class: "glyph sm", "✉" }
+                div { class: "glyph sm", "aria-hidden": "true", "✉" }
                 p { class: "field-help", style: "text-align:center; max-width:36ch;",
                     "No contacts yet. Import one — they share a six-word fingerprint and you decide whether you trust it."
                 }

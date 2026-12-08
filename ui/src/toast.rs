@@ -24,10 +24,13 @@
 //!
 //! # ARIA
 //!
-//! `Error` / `Warning` → `role="alert"` (implicitly assertive).
-//! `Info` / `Success` → `role="status"` (implicitly polite).
-//! No explicit `aria-live` attribute is set; the `role` alone is sufficient and
-//! adding both would create conflicting semantics.
+//! [`ToastView`] keeps two sibling live-region containers permanently mounted
+//! inside `.toast-stack` so screen readers (such as Firefox + NVDA) register
+//! them before the first toast arrives:
+//! - `Info` / `Success` render inside a `role="status" aria-live="polite" aria-atomic="false"` region.
+//! - `Error` / `Warning` render inside a `role="alert" aria-live="assertive" aria-atomic="false"` region.
+//!
+//! Individual `.toast` cards do not repeat a nested `role` attribute.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -117,6 +117,7 @@ test.describe("Inbox view", () => {
     const burger = page.locator('[data-testid="fm-hamburger"]');
     if ((await burger.isVisible().catch(() => false)) && (await burger.getAttribute("aria-expanded")) === "true") {
       await page.keyboard.press("Escape");
+      await expect(burger).toHaveAttribute("aria-expanded", "false");
     }
 
     // Topbar search is present.

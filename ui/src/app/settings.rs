@@ -103,9 +103,10 @@ pub(crate) fn SettingsShell() -> Element {
         .collect();
     let active_user_id = user.read().logged_id().map(|i| i.id);
 
+    let on_close_settings = use_callback(move |_| menu_selection.write().close_settings());
     crate::modal_a11y::use_dialog_a11y(
         "fm-settings-dialog",
-        EventHandler::new(move |_| menu_selection.write().close_settings()),
+        on_close_settings,
         None,
         Some("fm-mailbox-main"),
     );
@@ -194,7 +195,7 @@ pub(crate) fn SettingsShell() -> Element {
                                             inbox.write().set_active_id(uid);
                                             switcher_open.set(false);
                                         },
-                                        span { class: "fm-set-ident-av", "{row_initial}" }
+                                        span { class: "fm-set-ident-av", "aria-hidden": "true", "{row_initial}" }
                                         div { style: "display: flex; flex-direction: column;",
                                             span { style: "font-weight: 500;", "{row_alias_owned}" }
                                             span { style: "font-family: 'Geist Mono', monospace; font-size: 11px; color: var(--ink3);", "{row_fp}" }
@@ -248,7 +249,7 @@ fn BarHeader(current: menu::SettingsScreen, alias: String) -> Element {
             h2 { class: "fm-set-bar-title", "{current.label()}" }
             span { class: "{scope_class}", "{scope_text}" }
             span { class: "fm-set-bar-grow" }
-            span { class: "fm-set-bar-meta", "⌘," }
+            span { class: "fm-set-bar-meta", "aria-hidden": "true", "⌘," }
         }
     }
 }
@@ -300,7 +301,7 @@ fn NavBlock(current: menu::SettingsScreen) -> Element {
                                 "data-screen": item.slug(),
                                 "aria-current": if is_active { Some("page") } else { None },
                                 onclick: move |_| menu_selection.write().open_settings(item),
-                                span { class: "glyph", "{glyph}" }
+                                span { class: "glyph", "aria-hidden": "true", "{glyph}" }
                                 span { class: "label", "{text}" }
                             }
                         }
@@ -1307,7 +1308,7 @@ fn ScrContacts() -> Element {
                             let alias_for_remove: String = alias.to_string();
                             rsx! {
                                 div { key: "{alias}", class: "fm-contact-row",
-                                    span { class: "fm-contact-av", "{initial}" }
+                                    span { class: "fm-contact-av", "aria-hidden": "true", "{initial}" }
                                     span { class: "fm-contact-name",
                                         span { class: "alias", "{alias}" }
                                         span { class: "fp", title: "{fp_full}", "{fp_short}" }
