@@ -29,7 +29,7 @@ freenet-email-facade-types = { path = "../facade-types" }
 
 [dev-dependencies]
 ed25519-dalek = { version = "=2.1.1", features = ["rand_core"] }
-rand = { version = "=0.8.5", features = ["std_rng", "getrandom"] }
+rand = { version = "=0.8.6", features = ["std_rng", "getrandom"] }
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -41,7 +41,7 @@ freenet-main-contract = []
 trace = ["freenet-stdlib/trace"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rand = "=0.8.5"
+rand = "=0.8.6"
 
 # Same release profile as the workspace root so the wasm32 build settings
 # stay identical (opt-level 'z', lto, codegen-units=1, strip, abort).
