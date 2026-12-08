@@ -273,6 +273,7 @@ add/remove protocol.
 | Mobile viewport (Pixel 5 project) | auto (offline) / manual (iso) | offline runs Pixel 5 project; iso harness chromium-only |
 | Accessible names on all icon-only, close, and toggle buttons (#388) | auto | Rust static audit: `a11y_audit::every_ui_button_has_an_accessible_name_388`; offline Playwright: `ui/tests/button-accessibility.spec.ts` |
 | Document lang, keyboard verification checkboxes, form labels, state/combobox ARIA, and focus-visible rings (#390) | auto | offline Playwright: `ui/tests/form-and-keyboard-accessibility.spec.ts` |
+| Modal dialog ARIA/focus-trap/Escape/focus-restore, keyboard message rows, nested thread expanders, mobile drawer Tab exclusion, landmarks, headings, and live-region toasts (#391) | auto | Rust unit tests: `modal_a11y::tests::*`; offline Playwright: `ui/tests/dialogs-rows-and-landmarks-accessibility.spec.ts` |
 
 ### Network / failure modes
 

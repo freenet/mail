@@ -30,7 +30,7 @@ pub(crate) fn ForeignNodeWarning(addr: Addr) -> Element {
     let unreadable = status.unreadable_mail;
     rsx! {
         if status.foreign_version {
-            div { class: "info",
+            div { class: "info", role: "alert",
                 "data-testid": testid::FM_V2_FOREIGN_WARNING,
                 style: "margin: 8px 12px; padding: 10px 12px; border: 1px solid var(--amber, #c80); border-radius: 6px;",
                 "This identity is active on another node. Use it on one node only: two nodes \
@@ -39,7 +39,7 @@ pub(crate) fn ForeignNodeWarning(addr: Addr) -> Element {
             }
         }
         if unreadable > 0 {
-            div { class: "info", "data-unreadable-mail": "{unreadable}",
+            div { class: "info", role: "alert", "data-unreadable-mail": "{unreadable}",
                 style: "margin: 8px 12px; padding: 10px 12px; border: 1px solid var(--amber, #c80); border-radius: 6px;",
                 "{unreadable} stored messages could not be read and are not shown."
             }
@@ -154,15 +154,25 @@ pub(crate) fn ScrAddress() -> Element {
                         "Copy"
                     }
                 }
-                div { style: "padding: 0 16px 12px; color: var(--ink3); font-size: 12px;",
-                    "data-testid": testid::FM_V2_INBOX_STATE,
-                    "data-ready": "{status.ready}",
-                    if let Some(e) = &status.error {
+                if let Some(e) = &status.error {
+                    div {
+                        role: "alert",
+                        style: "padding: 0 16px 12px; color: var(--ink3); font-size: 12px;",
+                        "data-testid": testid::FM_V2_INBOX_STATE,
+                        "data-ready": "{status.ready}",
                         "Your inbox is not ready: {e}"
-                    } else if status.ready {
-                        "Your inbox is on the network."
-                    } else {
-                        "Starting your inbox\u{2026}"
+                    }
+                } else {
+                    div {
+                        role: "status",
+                        style: "padding: 0 16px 12px; color: var(--ink3); font-size: 12px;",
+                        "data-testid": testid::FM_V2_INBOX_STATE,
+                        "data-ready": "{status.ready}",
+                        if status.ready {
+                            "Your inbox is on the network."
+                        } else {
+                            "Starting your inbox\u{2026}"
+                        }
                     }
                 }
             }
@@ -191,7 +201,7 @@ pub(crate) fn ScrAddress() -> Element {
                         }
                     }
                     if let Some(e) = &*mode_error.read() {
-                        div { class: "err", style: "width: 100%;", "Not changed: {e}" }
+                        div { class: "err", role: "alert", style: "width: 100%;", "Not changed: {e}" }
                     }
                 }
             }
@@ -226,7 +236,7 @@ pub(crate) fn ScrAddress() -> Element {
                                 value: "{text}",
                             }
                         },
-                        Some(Err(e)) => rsx! { div { class: "err", "Couldn't create an invite: {e}" } },
+                        Some(Err(e)) => rsx! { div { class: "err", role: "alert", "Couldn't create an invite: {e}" } },
                         None => rsx! {},
                     }
                 }
@@ -261,7 +271,7 @@ pub(crate) fn ScrAddress() -> Element {
                     }
                     match &*add_result.read() {
                         Some(Ok(added)) => rsx! {
-                            div { "data-testid": testid::FM_V2_ADD_RESULT,
+                            div { role: "status", "data-testid": testid::FM_V2_ADD_RESULT,
                                 if added.own && added.invite {
                                     "{added.name} is one of your own identities: the invite is kept, so you can write to it straight to its inbox."
                                 } else if added.own {
@@ -273,13 +283,13 @@ pub(crate) fn ScrAddress() -> Element {
                                 }
                             }
                             for w in added.warnings.iter() {
-                                div { class: "warn", "data-testid": testid::FM_V2_LABEL_WARNING,
+                                div { class: "warn", role: "status", "data-testid": testid::FM_V2_LABEL_WARNING,
                                     "{added.name} {w}"
                                 }
                             }
                         },
                         Some(Err(e)) => rsx! {
-                            div { class: "err", "data-testid": testid::FM_V2_ADD_RESULT, "Not added: {e}" }
+                            div { class: "err", role: "alert", "data-testid": testid::FM_V2_ADD_RESULT, "Not added: {e}" }
                         },
                         None => rsx! {},
                     }
@@ -288,7 +298,7 @@ pub(crate) fn ScrAddress() -> Element {
             super::settings::Card { title: "Contacts".to_string(),
                 match &*rows.read() {
                     None => rsx! { div { style: "padding: 12px 16px;", "Loading\u{2026}" } },
-                    Some(Err(e)) => rsx! { div { class: "err", style: "padding: 12px 16px;", "{e}" } },
+                    Some(Err(e)) => rsx! { div { class: "err", role: "alert", style: "padding: 12px 16px;", "{e}" } },
                     Some(Ok(rows)) if rows.is_empty() => rsx! {
                         div { style: "padding: 12px 16px; color: var(--ink3);", "No contacts with a new address yet." }
                     },
@@ -331,7 +341,7 @@ fn QueueView(me: Addr) -> Element {
     rsx! {
         div { "data-testid": testid::FM_V2_QUEUE, "data-count": "{count}",
             if let Some(tip) = tip {
-                div { class: "warn", "data-testid": testid::FM_V2_QUEUE_TIP, style: "padding: 12px 16px;", "{tip}" }
+                div { class: "warn", role: "status", "data-testid": testid::FM_V2_QUEUE_TIP, style: "padding: 12px 16px;", "{tip}" }
             }
             if status.strangers_dropped > 0 {
                 div { "data-testid": testid::FM_V2_QUEUE_DROPPED,
@@ -418,8 +428,8 @@ fn QueueView(me: Addr) -> Element {
                 }
             }
             match &*said.read() {
-                Some(Ok(t)) => rsx! { div { class: "info", style: "padding: 8px 16px;", "{t}" } },
-                Some(Err(e)) => rsx! { div { class: "err", style: "padding: 8px 16px;", "Not done: {e}" } },
+                Some(Ok(t)) => rsx! { div { class: "info", role: "status", style: "padding: 8px 16px;", "{t}" } },
+                Some(Err(e)) => rsx! { div { class: "err", role: "alert", style: "padding: 8px 16px;", "Not done: {e}" } },
                 None => rsx! {},
             }
         }
@@ -478,15 +488,15 @@ fn PetnameForm(
                 },
             }
             if let Some(e) = &invalid {
-                div { class: "err", "That name {e}." }
+                div { class: "err", role: "alert", "That name {e}." }
             }
             if taken {
-                div { class: "err", "data-testid": testid::FM_V2_LABEL_WARNING,
+                div { class: "err", role: "alert", "data-testid": testid::FM_V2_LABEL_WARNING,
                     "You already have a contact called \u{201c}{typed.trim()}\u{201d}. Choose another name."
                 }
             }
             for w in warnings.iter() {
-                div { class: "warn", "data-testid": testid::FM_V2_LABEL_WARNING, "{shown} {w}" }
+                div { class: "warn", role: "status", "data-testid": testid::FM_V2_LABEL_WARNING, "{shown} {w}" }
             }
             div { style: "display: flex; gap: 8px;",
                 button {
@@ -527,7 +537,7 @@ pub(crate) fn QueueNotice(addr: Addr) -> Element {
         return rsx! {};
     }
     rsx! {
-        div { class: "info", style: "margin: 8px 12px; font-size: 12px;",
+        div { class: "info", role: "status", style: "margin: 8px 12px; font-size: 12px;",
             "{n} message(s) from new contacts wait in your new-contacts queue: Settings, \
              \u{201c}Address & new contacts\u{201d}."
         }
@@ -606,7 +616,7 @@ fn ContactRow(me: Addr, row: contacts::Row) -> Element {
                 }
             }
             if let Some(e) = &*error.read() {
-                div { class: "err", style: "width: 100%;", "Not revoked: {e}" }
+                div { class: "err", role: "alert", style: "width: 100%;", "Not revoked: {e}" }
             }
         }
     }
@@ -696,7 +706,7 @@ fn GhostPanel(
     };
     let body = match &*presence.read() {
         None => rsx! { span { "Looking for your Ghost Key\u{2026}" } },
-        Some(Err(e)) => rsx! { span { class: "err", "{e}" } {get} },
+        Some(Err(e)) => rsx! { span { class: "err", role: "alert", "{e}" } {get} },
         Some(Ok(p)) if p.usable == 0 && p.unusable > 0 => rsx! {
             span {
                 "Your Ghost Key cannot sign here: its signing key is missing. Restore it in the \
@@ -707,7 +717,7 @@ fn GhostPanel(
         Some(Ok(p)) if p.usable == 0 => rsx! { span { "You have no Ghost Key." } {get} },
         Some(Ok(_)) => match &*keys.read() {
             None => rsx! { span { "\u{2026}" } },
-            Some(Err(e)) => rsx! { span { class: "err", "{e}" } },
+            Some(Err(e)) => rsx! { span { class: "err", role: "alert", "{e}" } },
             Some(Ok((list, _))) if list.is_empty() => rsx! {
                 button {
                     class: "fm-btn-secondary",
@@ -782,7 +792,7 @@ fn GhostPanel(
                     if let Some(c) = &chosen
                         && c.key.usd.is_some_and(|u| u < need)
                     {
-                        span { class: "warn", "data-testid": testid::FM_V2_GHOST_TIER,
+                        span { class: "warn", role: "alert", "data-testid": testid::FM_V2_GHOST_TIER,
                             "This key is ${c.key.usd.unwrap_or(0)}, and they take new contacts only \
                              with ${need} or more: the message will not be sent with it."
                         }
@@ -808,7 +818,7 @@ fn GhostPanel(
             style: "display: flex; gap: 8px; flex-wrap: wrap; align-items: center; width: 100%;",
             {body}
             if let Some(e) = &*error.read() {
-                span { class: "err", "{e}" }
+                span { class: "err", role: "alert", "{e}" }
             }
         }
     }
@@ -826,7 +836,7 @@ pub(crate) fn RecipientNote(
 ) -> Element {
     if contacts::is_invite(&to) {
         return rsx! {
-            div { class: "sheet-field err", "data-testid": testid::FM_V2_RECIPIENT_NOTE,
+            div { class: "sheet-field err", role: "alert", "data-testid": testid::FM_V2_RECIPIENT_NOTE,
                 "This is an invite, not an address. Add it as a contact under Settings, \
                  \u{201c}Address & new contacts\u{201d}, then write to them by name."
             }
@@ -845,8 +855,8 @@ pub(crate) fn RecipientNote(
     let held = contacts::held(from, to_addr);
     let (name, warnings) = contacts::sender_name(&to_addr, label.as_deref());
     let body = match &*resolved.read() {
-        None => rsx! { span { "Looking up {name}\u{2026}" } },
-        Some(Err(e)) => rsx! { span { class: "err", "{e}" } },
+        None => rsx! { span { role: "status", "Looking up {name}\u{2026}" } },
+        Some(Err(e)) => rsx! { span { class: "err", role: "alert", "{e}" } },
         Some(Ok(r)) => {
             let ghost = match r.quarantine {
                 QuarantineMode::RequireGhost { min_usd } if held != PassState::Held => {
@@ -867,7 +877,7 @@ pub(crate) fn RecipientNote(
                     }
                     GhostPanel { to: to_addr, min_usd, draft_id: draft_id.clone(), draft_saved, save_draft }
                 }
-                span {
+                span { role: "status",
                     match held {
                         PassState::Held => "Straight to their inbox (you hold their pass).",
                         PassState::Lapsed => "Your pass to them lapsed: this goes to their new-contacts queue.",
@@ -895,7 +905,7 @@ pub(crate) fn RecipientNote(
             span { "{name}" }
             {body}
             for w in warnings.iter() {
-                span { class: "warn", "data-testid": testid::FM_V2_LABEL_WARNING, "{name} {w}" }
+                span { class: "warn", role: "alert", "data-testid": testid::FM_V2_LABEL_WARNING, "{name} {w}" }
             }
         }
     }
@@ -908,13 +918,27 @@ pub(crate) fn LastOutcome(addr: Addr) -> Element {
         return rsx! {};
     };
     let (seq, text, delivered) = (outcome.0, outcome.1.clone(), outcome.2.delivered());
-    rsx! {
-        div { class: "info",
-            "data-testid": testid::FM_V2_OUTCOME,
-            "data-delivered": "{delivered}",
-            "data-seq": "{seq}",
-            style: "margin: 8px 12px; font-size: 12px;",
-            "{text}"
+    if delivered {
+        rsx! {
+            div { class: "info",
+                role: "status",
+                "data-testid": testid::FM_V2_OUTCOME,
+                "data-delivered": "{delivered}",
+                "data-seq": "{seq}",
+                style: "margin: 8px 12px; font-size: 12px;",
+                "{text}"
+            }
+        }
+    } else {
+        rsx! {
+            div { class: "info",
+                role: "alert",
+                "data-testid": testid::FM_V2_OUTCOME,
+                "data-delivered": "{delivered}",
+                "data-seq": "{seq}",
+                style: "margin: 8px 12px; font-size: 12px;",
+                "{text}"
+            }
         }
     }
 }

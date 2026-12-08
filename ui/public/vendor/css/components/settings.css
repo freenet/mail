@@ -50,6 +50,7 @@
     .fm-set-back .arrow { font-family: "Geist Mono", monospace; font-size: 13px; }
 
     .fm-set-title {
+      margin: 0;
       font-family: "Fraunces", serif; font-style: italic; font-weight: 300;
       font-size: 22px; letter-spacing: -0.04em;
       color: var(--ink0); padding: 0 10px;
@@ -122,6 +123,7 @@
       position: sticky; top: 0; z-index: 5;
     }
     .fm-set-bar-title {
+      margin: 0;
       font-family: "Fraunces", serif; font-size: 17px; letter-spacing: -0.035em;
       color: var(--ink0); font-weight: 500;
     }
@@ -154,6 +156,7 @@
       border-bottom: 1px solid var(--line2);
     }
     .fm-card-title {
+      margin: 0;
       font-family: "Fraunces", serif; font-size: 15px; letter-spacing: -0.025em;
       color: var(--ink0); font-weight: 500;
     }

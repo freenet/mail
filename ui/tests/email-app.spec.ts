@@ -106,13 +106,19 @@ test.describe("Inbox view", () => {
     await waitForApp(page);
     await selectIdentity(page, "address1");
 
-    // Folder nav is visible with all four folders.
+    // Folder nav is visible with all four folders (open the off-canvas drawer on mobile).
+    await openNav(page);
     await expect(page.locator('[data-testid="fm-folder-inbox"]')).toBeVisible();
     await expect(page.locator('[data-testid="fm-folder-sent"]')).toBeVisible();
     await expect(page.locator('[data-testid="fm-folder-drafts"]')).toBeVisible();
     await expect(
       page.locator('[data-testid="fm-folder-archive"]'),
     ).toBeVisible();
+    const burger = page.locator('[data-testid="fm-hamburger"]');
+    if ((await burger.isVisible().catch(() => false)) && (await burger.getAttribute("aria-expanded")) === "true") {
+      await page.keyboard.press("Escape");
+      await expect(burger).toHaveAttribute("aria-expanded", "false");
+    }
 
     // Topbar search is present.
     await expect(page.locator('[data-testid="fm-search"]')).toBeVisible();
@@ -225,12 +231,12 @@ test.describe("Quarantine folder", () => {
     // messages, all unsigned/unknown, of which 2 are unread (id=2 "Perfect, see
     // you there!" and id=3 "Welcome to the offline preview"); the rest are
     // pre-read. So the badge is "2".
+    await openNav(page);
     const quarantineBtn = page.locator('[data-testid="fm-folder-quarantine"]');
     await expect(quarantineBtn).toBeVisible();
     await expect(quarantineBtn.locator(".count")).toHaveText("2");
 
     // Inbox is now empty — every example sender is unknown.
-    await openNav(page);
     await page.locator('[data-testid="fm-folder-inbox"]').click();
     await expect(page.getByText("Lunch tomorrow?")).toHaveCount(0);
 
@@ -1153,12 +1159,8 @@ test.describe("Import contact verify-check (#52)", () => {
     await row.locator('[data-testid="contact-verify-badge"]').click();
     const verifyModal = page.locator('[data-testid="fm-verify-contact-modal"]');
     await expect(verifyModal).toBeVisible({ timeout: 5_000 });
-    // Close it so the rest of the test exercises the explicit Verify button.
-    await page.keyboard.press("Escape").catch(() => {});
-    await verifyModal
-      .locator(".modal-x")
-      .click()
-      .catch(() => {});
+    // Close it via Escape so the rest of the test exercises the explicit Verify button.
+    await page.keyboard.press("Escape");
     await expect(verifyModal).toBeHidden({ timeout: 5_000 });
 
     // Row also exposes an explicit Verify button while the badge is amber.

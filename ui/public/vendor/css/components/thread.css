@@ -161,6 +161,7 @@
       padding: 16px 24px 14px;
     }
     .ft-subj {
+      margin: 0;
       font-family: "Fraunces", serif;
       font-size: 25px;
       font-weight: 400;
@@ -351,7 +352,10 @@
       font-size: 10.5px;
       color: var(--ink4);
       flex: 0 0 auto;
-      padding-top: 3px;
+      background: none;
+      border: 0;
+      padding: 3px 0 0;
+      cursor: pointer;
     }
     /* nested message body offset to align under the avatar+name */
     .ft-nest-body {

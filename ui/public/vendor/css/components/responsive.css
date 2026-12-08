@@ -39,6 +39,7 @@
       .sidebar {
         position: fixed; top: 50px; left: 0; bottom: 0; width: 264px; z-index: 40;
         transform: translateX(-100%);
+        visibility: hidden;
         transition: transform .22s ease;
         box-shadow: var(--sh-lg);
       }
@@ -47,7 +48,10 @@
          (a descendant of the root) — which never exists. Reference the
          scope root with :scope so the drawer/view-swap rules actually
          match the single .fm-app element. */
-      :scope.drawer-open .sidebar { transform: translateX(0); }
+      :scope.drawer-open .sidebar {
+        transform: translateX(0);
+        visibility: visible;
+      }
       .sidebar-scrim {
         display: block; position: fixed; inset: 50px 0 0 0; z-index: 39;
         background: rgba(0,0,0,0.4); opacity: 0; pointer-events: none;

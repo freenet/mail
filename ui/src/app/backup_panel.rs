@@ -197,7 +197,7 @@ pub(crate) fn ExportedKeyPanel(
     });
     match &*token.read() {
         None => rsx! {
-            div { class: "info",
+            div { class: "info", role: "status",
                 "data-testid": crate::testid::FM_BACKUP_WAITING,
                 "Approve showing the recovery key in the prompt from your Freenet node."
             }
@@ -214,7 +214,7 @@ pub(crate) fn ExportedKeyPanel(
             }
         },
         Some(Err(e)) => rsx! {
-            div { class: "info fm-error",
+            div { class: "info fm-error", role: "alert",
                 "Couldn't show the recovery key for this identity: {e}"
             }
         },
@@ -491,7 +491,7 @@ pub(crate) fn BackupKeyPanel(
             }
             div { class: "bk-confirm",
                 if saved {
-                    p { class: "bk-status ok", "data-testid": testid::FM_BACKUP_SAVED_NOTE,
+                    p { class: "bk-status ok", role: "status", "data-testid": testid::FM_BACKUP_SAVED_NOTE,
                         "✓ Marked as backed up."
                     }
                 } else {

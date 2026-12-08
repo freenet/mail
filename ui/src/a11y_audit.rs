@@ -95,6 +95,7 @@ const NON_RSX_LIB_MODULES: &[&str] = &[
     "log",
     "mail_delegate",
     "migration",
+    "modal_a11y",
     "pending_saves",
     "rng",
     "testid",

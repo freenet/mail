@@ -291,6 +291,7 @@
       margin: 48px 0 18px;
     }
     .section-title {
+      margin: 0;
       font-family: "Fraunces", serif; font-size: 22px; font-weight: 400;
       letter-spacing: -0.035em; color: var(--ink0);
     }

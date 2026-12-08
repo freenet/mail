@@ -59,7 +59,7 @@ fn use_global_settings() -> GlobalSettings {
     settings()
 }
 
-#[allow(non_snake_case)]
+#[component]
 pub(crate) fn SettingsShell() -> Element {
     let mut menu_selection = use_context::<Signal<menu::MenuSelection>>();
     let mut user = use_context::<Signal<User>>();
@@ -103,34 +103,57 @@ pub(crate) fn SettingsShell() -> Element {
         .collect();
     let active_user_id = user.read().logged_id().map(|i| i.id);
 
+    let on_close_settings = use_callback(move |_| menu_selection.write().close_settings());
+    crate::modal_a11y::use_dialog_a11y(
+        "fm-settings-dialog",
+        on_close_settings,
+        None,
+        Some("fm-mailbox-main"),
+    );
+
     rsx! {
-        div { class: "fm-settings", "data-testid": testid::FM_SETTINGS_SHELL,
+        div {
+            id: "fm-settings-dialog",
+            class: "fm-settings",
+            role: "dialog",
+            "aria-modal": "true",
+            "aria-labelledby": "fm-settings-dialog-title",
+            tabindex: "-1",
+            "data-testid": testid::FM_SETTINGS_SHELL,
             aside { class: "fm-set-side",
                 button {
+                    r#type: "button",
                     class: "fm-set-back",
                     "data-testid": testid::FM_SETTINGS_BACK,
                     onclick: move |_| menu_selection.write().close_settings(),
-                    span { class: "arrow", "←" }
+                    span { class: "arrow", "aria-hidden": "true", "←" }
                     "Back to mailbox"
                 }
-                div { class: "fm-set-title", "Settings" }
+                h1 { id: "fm-settings-dialog-title", class: "fm-set-title", "Settings" }
                 button {
+                    id: "fm-settings-ident-btn",
                     r#type: "button",
                     class: "fm-set-ident",
                     style: "background: none; border: 0; box-shadow: none; margin: 0; font: inherit; color: inherit; text-align: left; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer;",
                     "data-testid": "fm-settings-ident-switcher",
                     "aria-haspopup": "listbox",
                     "aria-expanded": "{switcher_open()}",
+                    onkeydown: move |ev: KeyboardEvent| {
+                        if ev.key() == Key::Escape && *switcher_open.read() {
+                            ev.prevent_default();
+                            switcher_open.set(false);
+                        }
+                    },
                     onclick: move |_| {
                         let cur = *switcher_open.read();
                         switcher_open.set(!cur);
                     },
-                    span { class: "fm-set-ident-av", "{initial}" }
+                    span { class: "fm-set-ident-av", "aria-hidden": "true", "{initial}" }
                     div { class: "fm-set-ident-text",
                         span { class: "fm-set-ident-name", "{alias}" }
                         span { class: "fm-set-ident-meta", "{fp_short_segs[0]} · {fp_short_segs[1]}…" }
                     }
-                    span { class: "fm-set-ident-caret", "▾" }
+                    span { class: "fm-set-ident-caret", "aria-hidden": "true", "▾" }
                 }
                 if switcher_open() {
                     div {
@@ -138,6 +161,13 @@ pub(crate) fn SettingsShell() -> Element {
                         role: "listbox",
                         "aria-label": "Switch identity",
                         style: "border: 1px solid var(--line); border-radius: 10px; background: var(--bg-card); box-shadow: 0 8px 24px rgba(0,0,0,0.08); margin: 4px 0 12px; overflow: hidden;",
+                        onkeydown: move |ev: KeyboardEvent| {
+                            if ev.key() == Key::Escape {
+                                ev.prevent_default();
+                                switcher_open.set(false);
+                                crate::modal_a11y::focus_element_by_id("fm-settings-ident-btn");
+                            }
+                        },
                         for (uid, row_alias, fp) in switcher_rows.iter() {
                             {
                                 let uid = *uid;
@@ -165,7 +195,7 @@ pub(crate) fn SettingsShell() -> Element {
                                             inbox.write().set_active_id(uid);
                                             switcher_open.set(false);
                                         },
-                                        span { class: "fm-set-ident-av", "{row_initial}" }
+                                        span { class: "fm-set-ident-av", "aria-hidden": "true", "{row_initial}" }
                                         div { style: "display: flex; flex-direction: column;",
                                             span { style: "font-weight: 500;", "{row_alias_owned}" }
                                             span { style: "font-family: 'Geist Mono', monospace; font-size: 11px; color: var(--ink3);", "{row_fp}" }
@@ -178,7 +208,7 @@ pub(crate) fn SettingsShell() -> Element {
                 }
                 NavBlock { current: screen }
             }
-            main { class: "fm-set-main",
+            div { class: "fm-set-main",
                 BarHeader { current: screen, alias: alias.clone() }
                 div { class: "fm-set-body",
                     // The screens that read per-identity settings
@@ -216,10 +246,10 @@ fn BarHeader(current: menu::SettingsScreen, alias: String) -> Element {
     };
     rsx! {
         div { class: "fm-set-bar",
-            div { class: "fm-set-bar-title", "{current.label()}" }
+            h2 { class: "fm-set-bar-title", "{current.label()}" }
             span { class: "{scope_class}", "{scope_text}" }
             span { class: "fm-set-bar-grow" }
-            span { class: "fm-set-bar-meta", "⌘," }
+            span { class: "fm-set-bar-meta", "aria-hidden": "true", "⌘," }
         }
     }
 }
@@ -244,7 +274,7 @@ fn NavBlock(current: menu::SettingsScreen) -> Element {
         vec![("GLOBAL", global_items), ("IDENTITY", identity_items)];
 
     rsx! {
-        div { class: "fm-set-nav",
+        nav { class: "fm-set-nav", "aria-label": "Settings sections",
             for (heading, items) in groups.iter() {
                 div { class: "fm-set-nav-group", "{heading}" }
                 for (item, label) in items.iter() {
@@ -271,7 +301,7 @@ fn NavBlock(current: menu::SettingsScreen) -> Element {
                                 "data-screen": item.slug(),
                                 "aria-current": if is_active { Some("page") } else { None },
                                 onclick: move |_| menu_selection.write().open_settings(item),
-                                span { class: "glyph", "{glyph}" }
+                                span { class: "glyph", "aria-hidden": "true", "{glyph}" }
                                 span { class: "label", "{text}" }
                             }
                         }
@@ -290,7 +320,7 @@ pub(super) fn Card(title: Option<String>, sub: Option<String>, children: Element
         div { class: "fm-card",
             if title.is_some() || sub.is_some() {
                 div { class: "fm-card-head",
-                    if let Some(t) = title { div { class: "fm-card-title", "{t}" } }
+                    if let Some(t) = title { h3 { class: "fm-card-title", "{t}" } }
                     if let Some(s) = sub { div { class: "fm-card-sub", "{s}" } }
                 }
             }
@@ -512,8 +542,8 @@ fn ScrAccount() -> Element {
                     }
                 }
             } else if !backed_up {
-                div { class: "fm-banner amber",
-                    span { class: "fm-banner-glyph", "!" }
+                div { class: "fm-banner amber", role: "status",
+                    span { class: "fm-banner-glyph", "aria-hidden": "true", "!" }
                     div { class: "fm-banner-text",
                         strong { "This identity has not been backed up." }
                         " If you lose this browser's storage, the keys go with it. There is no server-side recovery."
@@ -1278,7 +1308,7 @@ fn ScrContacts() -> Element {
                             let alias_for_remove: String = alias.to_string();
                             rsx! {
                                 div { key: "{alias}", class: "fm-contact-row",
-                                    span { class: "fm-contact-av", "{initial}" }
+                                    span { class: "fm-contact-av", "aria-hidden": "true", "{initial}" }
                                     span { class: "fm-contact-name",
                                         span { class: "alias", "{alias}" }
                                         span { class: "fp", title: "{fp_full}", "{fp_short}" }

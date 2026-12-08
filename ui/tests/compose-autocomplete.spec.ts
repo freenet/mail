@@ -191,16 +191,18 @@ test.describe("Compose To-field autocomplete (#132)", () => {
       `[data-testid="${TID.fmComposeAutocomplete}"]`,
     );
 
-    // Type to open the dropdown, then press Escape — dropdown closes.
+    // Type to open the dropdown, then press Escape: dropdown closes and the
+    // compose sheet stays open (autocomplete consumes the first Escape).
     await toInput.fill("alice");
     await expect(dropdown).toBeVisible();
     await toInput.press("Escape");
     await expect(dropdown).toHaveCount(0);
-
-    // Press Escape a second time with no dropdown — the compose sheet
-    // should still be present (event was not consumed by the autocomplete).
-    await toInput.press("Escape");
     await expect(sheet).toBeVisible();
+
+    // Press Escape a second time with no dropdown: autocomplete does not
+    // consume the event, so it bubbles to ComposeSheet's dialog Escape handler.
+    await toInput.press("Escape");
+    await expect(sheet).toHaveCount(0);
   });
 });
 

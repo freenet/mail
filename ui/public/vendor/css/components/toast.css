@@ -3,24 +3,35 @@
 @layer components {
   @scope (.fm-app) {
 
-    /* Container that stacks multiple toasts vertically above the bottom edge. */
+    /* Container that stacks multiple toasts vertically above the bottom edge.
+       Permanently mounted for live-region announcements, so pointer events pass
+       through empty space and are re-enabled on each visible `.toast`. */
     .toast-stack {
       position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%);
-      display: flex; flex-direction: column; gap: 8px;
+      display: flex; flex-direction: column;
       align-items: center;
       z-index: 100;
+      pointer-events: none;
       /* Width cap prevents very long messages from spanning the viewport. */
       max-width: min(480px, 92vw);
+    }
+    .toast-live-region {
+      display: flex; flex-direction: column;
+      align-items: center;
+      width: 100%;
+      pointer-events: none;
     }
 
     /* TOAST */
     .toast {
       background: var(--btn-solid-bg); color: var(--btn-solid-ink);
       padding: 10px 14px; border-radius: 8px;
+      margin-top: 8px;
       font-size: 13.5px; letter-spacing: -0.005em;
       box-shadow: var(--sh-lg);
       display: flex; align-items: center; gap: 9px;
       width: 100%;
+      pointer-events: auto;
       animation: fm-toastIn .22s ease both;
     }
     @keyframes fm-toastIn {
