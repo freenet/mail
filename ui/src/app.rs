@@ -3456,14 +3456,16 @@ fn UserInbox() -> Element {
             "data-font-size": font_size_attr,
             "data-view": data_view,
             Topbar {}
-            div { class: "main",
+            main {
+                id: "fm-mailbox-main",
+                class: "main",
                 Sidebar {}
                 MessageList {}
                 DetailPanel {}
                 div { class: "sidebar-scrim", onclick: move |_| drawer_open.set(false) }
             }
             if settings_open {
-                { settings::SettingsShell() }
+                settings::SettingsShell {}
             }
             if menu_selection.read().is_new_msg() {
                 ComposeSheet {}
@@ -3524,12 +3526,14 @@ fn Topbar() -> Element {
     let app_name = crate::app_name();
     let mut drawer_open = use_context::<Signal<bool>>();
     rsx! {
-        div { class: "topbar",
+        header { class: "topbar",
             button {
+                id: "fm-hamburger-btn",
                 r#type: "button",
                 class: "fm-hamburger",
                 "data-testid": testid::FM_HAMBURGER,
                 "aria-label": "Menu",
+                "aria-controls": "fm-sidebar-nav",
                 "aria-expanded": if drawer_open() { "true" } else { "false" },
                 onclick: move |_| {
                     let v = drawer_open();
@@ -3546,7 +3550,7 @@ fn Topbar() -> Element {
             }
             div { class: "topbar-mid",
                 div { class: "search",
-                    span { class: "search-icon", "⌕" }
+                    span { class: "search-icon", "aria-hidden": "true", "⌕" }
                     input {
                         r#type: "text",
                         placeholder: "Search",
@@ -3607,8 +3611,19 @@ fn Sidebar() -> Element {
     // user types into the compose sheet (autosave bumps `GENERATION`).
     let _local_gen = crate::local_state::GENERATION();
     rsx! {
-        nav { class: "sidebar",
+        nav {
+            id: "fm-sidebar-nav",
+            class: "sidebar",
+            "aria-label": "Mailbox navigation",
+            onkeydown: move |ev: KeyboardEvent| {
+                if ev.key() == Key::Escape && drawer_open() {
+                    ev.prevent_default();
+                    drawer_open.set(false);
+                    crate::modal_a11y::focus_element_by_id("fm-hamburger-btn");
+                }
+            },
             button {
+                r#type: "button",
                 class: "compose-btn",
                 "data-testid": testid::FM_COMPOSE_BTN,
                 onclick: move |_| {
@@ -3620,7 +3635,7 @@ fn Sidebar() -> Element {
                     }
                     drawer_open.set(false);
                 },
-                span { class: "pen", "✎" }
+                span { class: "pen", "aria-hidden": "true", "✎" }
                 "New message"
             }
             div { class: "sect-label", "Folders" }
@@ -3665,9 +3680,12 @@ fn Sidebar() -> Element {
                                         menu_selection.write().set_folder(f);
                                         drawer_open.set(false);
                                     },
-                                    span { class: "icon", "{f.icon()}" }
+                                    span { class: "icon", "aria-hidden": "true", "{f.icon()}" }
                                     span { class: "label", "{f.label()}" }
                                     span { class: "count", "{count_text}" }
+                                    if count > 0 && matches!(f, menu::Folder::Inbox | menu::Folder::Quarantine) {
+                                        span { class: "sr-only", " unread" }
+                                    }
                                 }
                             }
                         })
@@ -3676,13 +3694,14 @@ fn Sidebar() -> Element {
             div { class: "sect-label", "People" }
             div { class: "nav",
                 button {
+                    r#type: "button",
                     class: "nav-item",
                     "data-testid": testid::FM_SIDEBAR_CONTACTS,
                     onclick: move |_| {
                         menu_selection.write().open_settings(menu::SettingsScreen::Contacts);
                         drawer_open.set(false);
                     },
-                    span { class: "icon", "☺" }
+                    span { class: "icon", "aria-hidden": "true", "☺" }
                     span { class: "label", "Contacts" }
                     span { class: "count", "" }
                 }
@@ -3880,9 +3899,11 @@ fn MessageList() -> Element {
     let selected_archived_id = menu_selection.read().archived_id();
 
     rsx! {
-        section { class: "list-col",
+        section {
+            class: "list-col",
+            "aria-label": "{folder.label()} messages",
             div { class: "list-head",
-                span { class: "list-title", "{folder.label()}" }
+                h2 { class: "list-title", "{folder.label()}" }
                 span { class: "list-count", "{count}" }
             }
             if let Some(id) = user.read().logged_id() {
@@ -3914,10 +3935,25 @@ fn MessageList() -> Element {
                                 rsx! {
                                     article {
                                         class: "{classes}",
+                                        role: "button",
+                                        tabindex: "0",
                                         "data-testid": testid::FM_ARCHIVE_CARD,
                                         "data-msg-id": "{mid}",
                                         onclick: move |_| {
                                             menu_selection.write().open_archived(mid);
+                                        },
+                                        onkeydown: move |ev: KeyboardEvent| {
+                                            match ev.key() {
+                                                Key::Enter => {
+                                                    ev.prevent_default();
+                                                    menu_selection.write().open_archived(mid);
+                                                }
+                                                Key::Character(ref s) if s == " " => {
+                                                    ev.prevent_default();
+                                                    menu_selection.write().open_archived(mid);
+                                                }
+                                                _ => {}
+                                            }
                                         },
                                         div { class: "msg-row1",
                                             span { class: "msg-sender", "{from_disp}" }
@@ -3960,14 +3996,30 @@ fn MessageList() -> Element {
                                 let time_short = chrono::DateTime::from_timestamp_millis(m.sent_at)
                                     .map(format_time_short)
                                     .unwrap_or_default();
+                                let id_for_key = id.clone();
                                 rsx! {
                                     article {
                                         class: "{classes}",
+                                        role: "button",
+                                        tabindex: "0",
                                         "data-testid": testid::FM_SENT_CARD,
                                         "data-sent-id": "{id_for_dom}",
                                         "data-delivery-state": "{m.delivery_state:?}",
                                         onclick: move |_| {
                                             menu_selection.write().open_sent(id_for_click.clone());
+                                        },
+                                        onkeydown: move |ev: KeyboardEvent| {
+                                            match ev.key() {
+                                                Key::Enter => {
+                                                    ev.prevent_default();
+                                                    menu_selection.write().open_sent(id_for_key.clone());
+                                                }
+                                                Key::Character(ref s) if s == " " => {
+                                                    ev.prevent_default();
+                                                    menu_selection.write().open_sent(id_for_key.clone());
+                                                }
+                                                _ => {}
+                                            }
                                         },
                                         div { class: "msg-row1",
                                             span { class: "msg-sender", "{to_disp}" }
@@ -4010,13 +4062,29 @@ fn MessageList() -> Element {
                                     quoted_excerpt: d.quoted_excerpt.clone(),
                                 };
                                 let id_for_dom = id.clone();
+                                let prefill_key = prefill.clone();
                                 rsx! {
                                     article {
                                         class: "msg-card",
+                                        role: "button",
+                                        tabindex: "0",
                                         "data-testid": testid::FM_DRAFT_CARD,
                                         "data-draft-id": "{id_for_dom}",
                                         onclick: move |_| {
                                             menu_selection.write().open_draft(prefill.clone());
+                                        },
+                                        onkeydown: move |ev: KeyboardEvent| {
+                                            match ev.key() {
+                                                Key::Enter => {
+                                                    ev.prevent_default();
+                                                    menu_selection.write().open_draft(prefill_key.clone());
+                                                }
+                                                Key::Character(ref s) if s == " " => {
+                                                    ev.prevent_default();
+                                                    menu_selection.write().open_draft(prefill_key.clone());
+                                                }
+                                                _ => {}
+                                            }
                                         },
                                         div { class: "msg-row1",
                                             span { class: "msg-sender", "{to_disp}" }
@@ -4058,13 +4126,29 @@ fn MessageList() -> Element {
                                     quoted_excerpt: d.quoted_excerpt.clone(),
                                 };
                                 let id_for_dom = id.clone();
+                                let prefill_key = prefill.clone();
                                 rsx! {
                                     article {
                                         class: "msg-card",
+                                        role: "button",
+                                        tabindex: "0",
                                         "data-testid": testid::FM_DRAFT_CARD,
                                         "data-draft-id": "{id_for_dom}",
                                         onclick: move |_| {
                                             menu_selection.write().open_draft(prefill.clone());
+                                        },
+                                        onkeydown: move |ev: KeyboardEvent| {
+                                            match ev.key() {
+                                                Key::Enter => {
+                                                    ev.prevent_default();
+                                                    menu_selection.write().open_draft(prefill_key.clone());
+                                                }
+                                                Key::Character(ref s) if s == " " => {
+                                                    ev.prevent_default();
+                                                    menu_selection.write().open_draft(prefill_key.clone());
+                                                }
+                                                _ => {}
+                                            }
                                         },
                                         div { class: "msg-row1",
                                             span { class: "msg-sender", "Draft → {to_disp}" }
@@ -4145,12 +4229,30 @@ fn MessageList() -> Element {
                             rsx! {
                                 article {
                                     class: "{classes}",
+                                    role: "button",
+                                    tabindex: "0",
                                     id: "email-inbox-accessor-{root_id}",
                                     "data-testid": testid::FM_THREAD_GROUP,
                                     "data-msg-card-testid": "{card_testid}",
                                     "data-msg-id": "{root_id}",
                                     "data-thread-count": "{count}",
                                     onclick: move |_| { menu_selection.write().open_thread(root_id); },
+                                    onkeydown: move |ev: KeyboardEvent| {
+                                        match ev.key() {
+                                            Key::Enter => {
+                                                ev.prevent_default();
+                                                menu_selection.write().open_thread(root_id);
+                                            }
+                                            Key::Character(ref s) if s == " " => {
+                                                ev.prevent_default();
+                                                menu_selection.write().open_thread(root_id);
+                                            }
+                                            _ => {}
+                                        }
+                                    },
+                                    if unread {
+                                        span { class: "sr-only", "Unread, " }
+                                    }
                                     div { class: "ft-group-row1",
                                         span { class: "ft-group-people", "{sender_label}" }
                                         if let Some(w) = sender_warning {
@@ -4492,7 +4594,7 @@ fn ThreadDetail(group: crate::app::threads::ThreadGroup) -> Element {
                     freenet_mail_wire_v1::local_state::ThreadView::Compact => "compact",
                 },
                 div { class: "ft-head",
-                    div { class: "ft-subj", "{subject}" }
+                    h1 { class: "ft-subj", "{subject}" }
                     div { class: "ft-subj-meta",
                         span { class: "ft-facepile",
                             {facepile.into_iter().map(|initial| rsx! {
@@ -4739,10 +4841,16 @@ fn ThreadNested(group: crate::app::threads::ThreadGroup) -> Element {
                                         span { class: "{pill_class}", "{pill_label}" }
                                     }
                                 }
-                                span {
+                                button {
+                                    r#type: "button",
                                     class: "ft-msg-time",
-                                    style: "cursor:pointer",
                                     "data-testid": testid::FM_THREAD_EXPAND,
+                                    "aria-expanded": if body_open { "true" } else { "false" },
+                                    "aria-label": if body_open {
+                                        format!("Collapse message from {from}, {time_short}")
+                                    } else {
+                                        format!("Expand message from {from}, {time_short}")
+                                    },
                                     onclick: move |_| {
                                         let cur = open_sig.read().get(&id).copied().unwrap_or(true);
                                         open_sig.write().insert(id, !cur);
@@ -4851,9 +4959,13 @@ fn ThreadCompact(group: crate::app::threads::ThreadGroup) -> Element {
                             },
                             span {
                                 class: if is_open { "ft-caret open" } else { "ft-caret" },
+                                "aria-hidden": "true",
                                 "›"
                             }
-                            span { class: "ft-face sm", "{from_initial}" }
+                            if !m.read {
+                                span { class: "sr-only", "Unread, " }
+                            }
+                            span { class: "ft-face sm", "aria-hidden": "true", "{from_initial}" }
                             span { class: "ft-cz-name", "{from}" }
                             V2SenderNotes { id }
                             if !is_open {
@@ -6601,15 +6713,30 @@ fn ComposeSheet() -> Element {
         }
     };
 
+    crate::modal_a11y::use_dialog_a11y(
+        "fm-compose-dialog",
+        EventHandler::new(move |_| {
+            menu_selection.write().at_new_msg();
+        }),
+        None,
+        None,
+    );
+
     rsx! {
         div { class: "veil",
             onclick: move |_| { menu_selection.write().at_new_msg(); },
-            div { class: "sheet",
+            div {
+                id: "fm-compose-dialog",
+                class: "sheet",
+                role: "dialog",
+                "aria-modal": "true",
+                "aria-labelledby": "fm-compose-dialog-title",
+                tabindex: "-1",
                 "data-testid": testid::FM_COMPOSE_SHEET,
                 "data-autosave": autosave_state(*autosave_token.read(), *saved_token.read(), *failed_token.read()),
                 onclick: move |ev| { ev.stop_propagation(); },
                 div { class: "sheet-head",
-                    span { class: "sheet-title", "New message" }
+                    span { id: "fm-compose-dialog-title", class: "sheet-title", "New message" }
                     button {
                         r#type: "button",
                         class: "sheet-x",

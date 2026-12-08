@@ -277,42 +277,86 @@ pub(crate) fn dismiss_toast_in(mut queue: ToastQueue, id: ToastId) {
 // ────────────────────────────────────────────────────────────────────────────
 
 /// Renders all active toasts stacked above the bottom of the viewport.
-/// The latest toast is displayed at the top of the stack.
+/// Keeps sibling polite (`role="status"`) and assertive (`role="alert"`) live
+/// regions permanently mounted even when the queue is empty so screen readers
+/// reliably announce newly pushed notifications.
 #[allow(non_snake_case)]
 pub(crate) fn ToastView() -> Element {
     let queue = use_context::<ToastQueue>();
     let toasts: Vec<Toast> = queue.read().clone();
-    if toasts.is_empty() {
-        return rsx! {};
-    }
-    // Render newest-first (reverse iterator).
+    let polite_toasts: Vec<Toast> = toasts
+        .iter()
+        .rev()
+        .filter(|t| t.level.aria_role() == "status")
+        .cloned()
+        .collect();
+    let assertive_toasts: Vec<Toast> = toasts
+        .iter()
+        .rev()
+        .filter(|t| t.level.aria_role() == "alert")
+        .cloned()
+        .collect();
+
     rsx! {
         div {
             class: "toast-stack",
-            {
-                toasts.into_iter().rev().map(|t| {
-                    let id = t.id;
-                    let role = t.level.aria_role();
-                    let modifier = t.level.css_modifier();
-                    let msg = t.message.clone();
-                    rsx! {
-                        div {
-                            key: "{id.0}",
-                            class: "toast toast--{modifier}",
-                            "data-testid": testid::FM_TOAST,
-                            role: "{role}",
-                            span { class: "pulse-dot" }
-                            span { class: "toast-msg", "{msg}" }
-                            button {
-                                r#type: "button",
-                                class: "toast-dismiss",
-                                "aria-label": "Dismiss",
-                                onclick: move |_| dismiss_toast(id),
-                                span { "aria-hidden": "true", "✕" }
+            div {
+                class: "toast-live-region",
+                role: "status",
+                "aria-live": "polite",
+                "aria-atomic": "false",
+                {
+                    polite_toasts.into_iter().map(|t| {
+                        let id = t.id;
+                        let modifier = t.level.css_modifier();
+                        let msg = t.message;
+                        rsx! {
+                            div {
+                                key: "{id.0}",
+                                class: "toast toast--{modifier}",
+                                "data-testid": testid::FM_TOAST,
+                                span { class: "pulse-dot", "aria-hidden": "true" }
+                                span { class: "toast-msg", "{msg}" }
+                                button {
+                                    r#type: "button",
+                                    class: "toast-dismiss",
+                                    "aria-label": "Dismiss",
+                                    onclick: move |_| dismiss_toast(id),
+                                    span { "aria-hidden": "true", "✕" }
+                                }
                             }
                         }
-                    }
-                })
+                    })
+                }
+            }
+            div {
+                class: "toast-live-region",
+                role: "alert",
+                "aria-live": "assertive",
+                "aria-atomic": "false",
+                {
+                    assertive_toasts.into_iter().map(|t| {
+                        let id = t.id;
+                        let modifier = t.level.css_modifier();
+                        let msg = t.message;
+                        rsx! {
+                            div {
+                                key: "{id.0}",
+                                class: "toast toast--{modifier}",
+                                "data-testid": testid::FM_TOAST,
+                                span { class: "pulse-dot", "aria-hidden": "true" }
+                                span { class: "toast-msg", "{msg}" }
+                                button {
+                                    r#type: "button",
+                                    class: "toast-dismiss",
+                                    "aria-label": "Dismiss",
+                                    onclick: move |_| dismiss_toast(id),
+                                    span { "aria-hidden": "true", "✕" }
+                                }
+                            }
+                        }
+                    })
+                }
             }
         }
     }

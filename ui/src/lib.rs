@@ -37,6 +37,7 @@ pub(crate) mod local_state;
 pub(crate) mod log;
 pub(crate) mod mail_delegate;
 pub(crate) mod migration;
+pub(crate) mod modal_a11y;
 pub(crate) mod pending_saves;
 pub(crate) mod rng;
 #[cfg(test)]

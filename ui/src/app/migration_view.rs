@@ -320,11 +320,12 @@ pub(crate) fn MigrationPanel(identities: Vec<(String, Addr)>) -> Element {
     let show_notice = !view.notice_dismissed && !view.totals.is_empty();
     rsx! {
         if let Some(line) = line {
-            div { class: "field-help", "data-testid": testid::FM_MIGRATION_STATUS, "{line}" }
+            div { class: "field-help", role: "status", "data-testid": testid::FM_MIGRATION_STATUS, "{line}" }
         }
         if view.unreachable {
             div {
                 class: "field-help",
+                role: "alert",
                 "data-testid": testid::FM_MIGRATION_UNREACHABLE,
                 style: "display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px;",
                 span { "{UNREACHABLE_TEXT}" }
@@ -339,6 +340,7 @@ pub(crate) fn MigrationPanel(identities: Vec<(String, Addr)>) -> Element {
         if show_notice {
             div {
                 class: "field-help",
+                role: "status",
                 "data-testid": testid::FM_MIGRATION_NOTICE,
                 style: "margin-bottom:10px;",
                 p { "{notice_summary(&view.totals, view.rejected, view.in_progress)}" }
@@ -397,17 +399,29 @@ pub(crate) fn ConfirmIdentityPrompt(
         &identity.ml_kem_ek_bytes(),
     )
     .join("-");
+    crate::modal_a11y::use_dialog_a11y(
+        "fm-confirm-identity-dialog",
+        on_cancel,
+        Some(working),
+        None,
+    );
+
     rsx! {
         div { class: "veil",
             div {
+                id: "fm-confirm-identity-dialog",
                 class: "modal",
+                role: "dialog",
+                "aria-modal": "true",
+                "aria-labelledby": "fm-confirm-identity-title",
+                tabindex: "-1",
                 "data-testid": testid::FM_CONFIRM_IDENTITY,
-                h2 { class: "display md", "Confirm this identity is yours" }
+                h2 { id: "fm-confirm-identity-title", class: "display md", "Confirm this identity is yours" }
                 p { "“{identity.alias}” came from your previous version of Mail." }
                 p { "Address: " code { style: "word-break:break-all;", "{address}" } }
                 p { "Fingerprint: " code { "{fingerprint}" } }
                 if !error.read().is_empty() {
-                    div { class: "field-help", style: "color:#b91c1c;", "{error.read()}" }
+                    div { class: "field-help", role: "alert", style: "color:#b91c1c;", "{error.read()}" }
                 }
                 div { style: "display:flex; gap:10px; margin-top:14px;",
                     button {
