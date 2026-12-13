@@ -739,6 +739,70 @@ pub(crate) mod contact_import {
             RefCell::new(HashMap::new());
     }
 
+    /// Poll interval of the import modal, in milliseconds.
+    pub(crate) const POLL_MS: u32 = 150;
+    /// First GET gets 45 s (300 ticks). A node that is still connecting, or
+    /// a cold route to the recipient's inbox, can take longer than the old
+    /// single 30 s wait, and a lost request is only recovered by asking again.
+    pub(crate) const FIRST_ATTEMPT_TICKS: u32 = 300;
+    /// Whole import budget: 90 s (600 ticks). The retry gets the remaining
+    /// 45 s. Total wait = first attempt + retry, so a reply to either one
+    /// resolves the import (#397).
+    pub(crate) const TOTAL_TICKS: u32 = 600;
+    /// The "still looking" note appears after about 10 s.
+    pub(crate) const PROGRESS_NOTE_TICKS: u32 = 67;
+
+    /// What the modal's poll loop does on a tick with no result yet.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum PollAction {
+        Wait,
+        /// Send the GET once more. Replies to either attempt are matched by
+        /// contract id in `PENDING`, so whichever lands first wins.
+        Retry,
+        GiveUp,
+    }
+
+    /// Decide what to do after `ticks` poll ticks without a result.
+    /// Only a timeout triggers a retry: NotFound and node errors resolve
+    /// `RESULTS` directly and never reach this function (#302).
+    #[cfg_attr(not(feature = "use-node"), allow(dead_code))]
+    pub(crate) fn poll_action(ticks: u32, retried: bool) -> PollAction {
+        if ticks >= TOTAL_TICKS {
+            PollAction::GiveUp
+        } else if !retried && ticks >= FIRST_ATTEMPT_TICKS {
+            PollAction::Retry
+        } else {
+            PollAction::Wait
+        }
+    }
+
+    /// Status line shown while a fetch is in flight.
+    #[cfg_attr(not(feature = "use-node"), allow(dead_code))]
+    pub(crate) fn progress_text(ticks: u32, retried: bool) -> String {
+        let secs = ticks * POLL_MS / 1000;
+        if ticks < PROGRESS_NOTE_TICKS {
+            "Fetching keys from the recipient's inbox…".to_string()
+        } else if retried {
+            format!(
+                "Still looking. Trying again ({secs}s of {}s). Your node may \
+                 still be connecting.",
+                TOTAL_TICKS * POLL_MS / 1000
+            )
+        } else {
+            format!(
+                "Still looking. Your node may still be connecting… ({secs}s of {}s)",
+                TOTAL_TICKS * POLL_MS / 1000
+            )
+        }
+    }
+
+    /// Final message when no reply arrived within the whole budget.
+    #[cfg_attr(not(feature = "use-node"), allow(dead_code))]
+    pub(crate) const TIMEOUT_MESSAGE: &str = "Could not fetch inbox: no reply after 90 seconds \
+         (tried twice). Your node may still be connecting to the network, or the \
+         recipient's inbox isn't reachable right now. Wait a minute and try again, \
+         or ask them to open their inbox.";
+
     /// Drop any pending / completed entries for `addr` so closing the
     /// modal (or pasting a fresh address into the same modal) doesn't
     /// leak thread-local state across the session. Cheap to call on
@@ -752,6 +816,65 @@ pub(crate) mod contact_import {
         RESULTS.with(|m| {
             m.borrow_mut().remove(addr);
         });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn budget_is_90s_split_into_two_45s_attempts() {
+            assert_eq!(TOTAL_TICKS * POLL_MS, 90_000);
+            assert_eq!(FIRST_ATTEMPT_TICKS * POLL_MS, 45_000);
+            assert_eq!(TOTAL_TICKS - FIRST_ATTEMPT_TICKS, FIRST_ATTEMPT_TICKS);
+        }
+
+        #[test]
+        fn waits_until_first_attempt_times_out_then_retries_once() {
+            assert_eq!(poll_action(0, false), PollAction::Wait);
+            assert_eq!(
+                poll_action(FIRST_ATTEMPT_TICKS - 1, false),
+                PollAction::Wait
+            );
+            assert_eq!(poll_action(FIRST_ATTEMPT_TICKS, false), PollAction::Retry);
+            // Once retried, the same tick range never retries again.
+            assert_eq!(poll_action(FIRST_ATTEMPT_TICKS, true), PollAction::Wait);
+            assert_eq!(poll_action(TOTAL_TICKS - 1, true), PollAction::Wait);
+        }
+
+        #[test]
+        fn gives_up_at_the_total_budget() {
+            assert_eq!(poll_action(TOTAL_TICKS, true), PollAction::GiveUp);
+            assert_eq!(poll_action(TOTAL_TICKS + 5, true), PollAction::GiveUp);
+            // Even if the retry flag was somehow never set.
+            assert_eq!(poll_action(TOTAL_TICKS, false), PollAction::GiveUp);
+        }
+
+        #[test]
+        fn progress_note_appears_after_about_10s() {
+            assert!(progress_text(0, false).starts_with("Fetching keys"));
+            assert!(progress_text(PROGRESS_NOTE_TICKS - 1, false).starts_with("Fetching keys"));
+            let note = progress_text(PROGRESS_NOTE_TICKS, false);
+            assert!(note.starts_with("Still looking."), "{note}");
+            assert!(note.contains("still be connecting"), "{note}");
+            assert!(progress_text(FIRST_ATTEMPT_TICKS, true).contains("Trying again"));
+        }
+
+        #[test]
+        fn timeout_message_names_the_budget_and_next_step() {
+            assert!(TIMEOUT_MESSAGE.contains("90 seconds"));
+            assert!(TIMEOUT_MESSAGE.contains("try again"));
+        }
+
+        #[test]
+        fn notfound_stays_immediate() {
+            // NotFound resolves RESULTS directly (see `classify_notfound`),
+            // so the poll loop never has to wait out a timeout for it.
+            assert_eq!(
+                super::super::classify_notfound(true, None, None),
+                super::super::NotFoundRoute::ContactImport
+            );
+        }
     }
 }
 
