@@ -2602,6 +2602,8 @@ pub(super) fn ImportContactForm() -> Element {
     // `ContractError::Get`) still releases the modal instead of spinning
     // forever. 0 while idle.
     let mut fetch_ticks = use_signal(|| 0u32);
+    // Whether the one retry of the GET has been sent for this fetch (#397).
+    let mut fetch_retried = use_signal(|| false);
 
     // Poll the api.rs result table for the address we asked about. Runs
     // while the modal is mounted; the fetch completes in well under a
@@ -2616,6 +2618,8 @@ pub(super) fn ImportContactForm() -> Element {
                     let result: Option<ImportFetched> =
                         crate::api::contact_import::RESULTS.with(|m| m.borrow_mut().remove(&addr));
                     if let Some(ImportFetched { outcome, .. }) = result {
+                        // Clear any PENDING entry the other attempt left.
+                        crate::api::contact_import::cancel(&addr);
                         match outcome {
                             ImportFetchOutcome::Ok {
                                 ml_dsa_vk_bytes,
@@ -2647,32 +2651,40 @@ pub(super) fn ImportContactForm() -> Element {
                         fetching.set(false);
                         pending_address.set(None);
                         fetch_ticks.set(0);
+                        fetch_retried.set(false);
                     } else {
-                        // No result yet — advance the elapsed clock. At
-                        // ~30s (200 × 150ms) give up client-side; the node
-                        // is unreachable or silently dropping the GET.
+                        // No result yet: advance the elapsed clock. A
+                        // timeout retries the GET once, then gives up at
+                        // the total budget (#397). Replies to either GET
+                        // are matched by contract id in `PENDING`.
+                        use crate::api::contact_import::{PollAction, poll_action};
                         let t = fetch_ticks.read().saturating_add(1);
                         fetch_ticks.set(t);
-                        if t >= 200 {
-                            crate::api::contact_import::RESULTS
-                                .with(|m| m.borrow_mut().remove(&addr));
-                            error_msg.set(
-                                "Could not fetch inbox: timed out after 30s. \
-                                 The recipient's node may be offline, or their \
-                                 inbox hasn't propagated to the network yet. \
-                                 Ask them to open their inbox, then retry."
-                                    .into(),
-                            );
-                            fingerprint_words.set(None);
-                            fetched_keys.set(None);
-                            fetching.set(false);
-                            pending_address.set(None);
-                            fetch_ticks.set(0);
+                        let already_retried = *fetch_retried.read();
+                        match poll_action(t, already_retried) {
+                            PollAction::Wait => {}
+                            PollAction::Retry => {
+                                fetch_retried.set(true);
+                                actions.send(NodeAction::FetchContactKeys {
+                                    inbox_address: addr.clone(),
+                                    retry: true,
+                                });
+                            }
+                            PollAction::GiveUp => {
+                                crate::api::contact_import::cancel(&addr);
+                                error_msg.set(crate::api::contact_import::TIMEOUT_MESSAGE.into());
+                                fingerprint_words.set(None);
+                                fetched_keys.set(None);
+                                fetching.set(false);
+                                pending_address.set(None);
+                                fetch_ticks.set(0);
+                                fetch_retried.set(false);
+                            }
                         }
                     }
                 }
             }
-            gloo_timers::future::TimeoutFuture::new(150).await;
+            gloo_timers::future::TimeoutFuture::new(crate::api::contact_import::POLL_MS).await;
         }
     });
 
@@ -2701,6 +2713,7 @@ pub(super) fn ImportContactForm() -> Element {
         verify_phrase.set(phrase);
         let Some(addr_input) = addr_line else {
             pending_address.set(None);
+            fetching.set(false);
             return;
         };
 
@@ -2771,9 +2784,12 @@ pub(super) fn ImportContactForm() -> Element {
                 #[cfg(feature = "use-node")]
                 {
                     fetching.set(true);
+                    fetch_ticks.set(0);
+                    fetch_retried.set(false);
                     pending_address.set(Some(card.inbox_address.clone()));
                     actions.send(NodeAction::FetchContactKeys {
                         inbox_address: card.inbox_address,
+                        retry: false,
                     });
                 }
             }
@@ -2906,21 +2922,10 @@ pub(super) fn ImportContactForm() -> Element {
                     }
                     if *fetching.read() {
                         {
-                            // ~150ms per tick. Escalate the copy so the user
-                            // sees the fetch is alive and how far along it is,
-                            // rather than a static line that looks hung.
-                            let ticks = *fetch_ticks.read();
-                            let secs = (ticks as f32 * 0.15) as u32;
-                            let msg = if ticks < 33 {
-                                "Fetching keys from the recipient's inbox…".to_string()
-                            } else if ticks < 100 {
-                                format!("Still fetching from the network… ({secs}s)")
-                            } else {
-                                format!(
-                                    "Taking longer than usual ({secs}s). The recipient's \
-                                     node may be slow to respond — will time out at 30s."
-                                )
-                            };
+                            let msg = crate::api::contact_import::progress_text(
+                                *fetch_ticks.read(),
+                                *fetch_retried.read(),
+                            );
                             rsx! {
                                 div { class: "field-help", role: "status",
                                     style: "display:flex; align-items:center; gap:8px;",
