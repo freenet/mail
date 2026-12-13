@@ -2618,6 +2618,8 @@ pub(super) fn ImportContactForm() -> Element {
                     let result: Option<ImportFetched> =
                         crate::api::contact_import::RESULTS.with(|m| m.borrow_mut().remove(&addr));
                     if let Some(ImportFetched { outcome, .. }) = result {
+                        // Clear any PENDING entry the other attempt left.
+                        crate::api::contact_import::cancel(&addr);
                         match outcome {
                             ImportFetchOutcome::Ok {
                                 ml_dsa_vk_bytes,
@@ -2665,6 +2667,7 @@ pub(super) fn ImportContactForm() -> Element {
                                 fetch_retried.set(true);
                                 actions.send(NodeAction::FetchContactKeys {
                                     inbox_address: addr.clone(),
+                                    retry: true,
                                 });
                             }
                             PollAction::GiveUp => {
@@ -2710,6 +2713,7 @@ pub(super) fn ImportContactForm() -> Element {
         verify_phrase.set(phrase);
         let Some(addr_input) = addr_line else {
             pending_address.set(None);
+            fetching.set(false);
             return;
         };
 
@@ -2785,6 +2789,7 @@ pub(super) fn ImportContactForm() -> Element {
                     pending_address.set(Some(card.inbox_address.clone()));
                     actions.send(NodeAction::FetchContactKeys {
                         inbox_address: card.inbox_address,
+                        retry: false,
                     });
                 }
             }

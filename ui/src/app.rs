@@ -121,6 +121,8 @@ pub(crate) enum NodeAction {
     /// (`ImportContactForm`).
     FetchContactKeys {
         inbox_address: String,
+        /// True for the one automatic retry of a timed-out fetch (#397).
+        retry: bool,
     },
     /// Remove a contact from the identity-management delegate.
     DeleteContact {

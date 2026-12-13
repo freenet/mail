@@ -739,6 +739,46 @@ pub(crate) mod contact_import {
             RefCell::new(HashMap::new());
     }
 
+    /// How many resolved or cancelled import contract ids to remember.
+    const RECENT_CAP: usize = 16;
+
+    /// Push `id` to the back of `recent`, moving it if present, and drop the
+    /// oldest entries beyond `cap`.
+    pub(crate) fn push_bounded(
+        recent: &mut std::collections::VecDeque<ContractInstanceId>,
+        id: ContractInstanceId,
+        cap: usize,
+    ) {
+        recent.retain(|r| *r != id);
+        recent.push_back(id);
+        while recent.len() > cap {
+            recent.pop_front();
+        }
+    }
+
+    thread_local! {
+        /// Recently resolved or cancelled import ids, so the reply to the
+        /// other GET of a retried import logs at debug, not as an error.
+        static RECENT: RefCell<std::collections::VecDeque<ContractInstanceId>> =
+            const { RefCell::new(std::collections::VecDeque::new()) };
+    }
+
+    #[cfg_attr(not(feature = "use-node"), allow(dead_code))]
+    pub(crate) fn note_resolved(id: ContractInstanceId) {
+        RECENT.with(|r| push_bounded(&mut r.borrow_mut(), id, RECENT_CAP));
+    }
+
+    #[cfg_attr(not(feature = "use-node"), allow(dead_code))]
+    pub(crate) fn was_recently_resolved(id: &ContractInstanceId) -> bool {
+        RECENT.with(|r| r.borrow().contains(id))
+    }
+
+    /// A fresh (non-retry) fetch of the same address starts a new import.
+    #[cfg_attr(not(feature = "use-node"), allow(dead_code))]
+    pub(crate) fn forget_resolved(id: &ContractInstanceId) {
+        RECENT.with(|r| r.borrow_mut().retain(|x| x != id));
+    }
+
     /// Poll interval of the import modal, in milliseconds.
     pub(crate) const POLL_MS: u32 = 150;
     /// First GET gets 45 s (300 ticks). A node that is still connecting, or
@@ -812,6 +852,8 @@ pub(crate) mod contact_import {
             PENDING.with(|m| {
                 m.borrow_mut().remove(&id);
             });
+            // A reply to a GET still in flight is expected, not an error.
+            note_resolved(id);
         }
         RESULTS.with(|m| {
             m.borrow_mut().remove(addr);
@@ -866,14 +908,73 @@ pub(crate) mod contact_import {
             assert!(TIMEOUT_MESSAGE.contains("try again"));
         }
 
+        fn id(n: u8) -> ContractInstanceId {
+            ContractInstanceId::new([n; 32])
+        }
+
         #[test]
-        fn notfound_stays_immediate() {
-            // NotFound resolves RESULTS directly (see `classify_notfound`),
-            // so the poll loop never has to wait out a timeout for it.
+        fn recent_set_is_bounded_and_drops_oldest() {
+            let mut q = std::collections::VecDeque::new();
+            for n in 0..20u8 {
+                push_bounded(&mut q, id(n), RECENT_CAP);
+            }
+            assert_eq!(q.len(), RECENT_CAP);
+            assert!(!q.contains(&id(0)) && !q.contains(&id(3)));
+            assert!(q.contains(&id(4)) && q.contains(&id(19)));
+            // Re-adding an id moves it, without growing the set.
+            push_bounded(&mut q, id(4), RECENT_CAP);
+            assert_eq!(q.len(), RECENT_CAP);
+            assert_eq!(q.back(), Some(&id(4)));
+        }
+
+        #[test]
+        fn resolved_ids_are_remembered_until_a_fresh_fetch() {
+            let x = id(200);
+            assert!(!was_recently_resolved(&x));
+            note_resolved(x);
+            assert!(was_recently_resolved(&x));
+            forget_resolved(&x);
+            assert!(!was_recently_resolved(&x));
+        }
+
+        /// Source pins for the poll loop in login.rs, which cannot run
+        /// without a browser.
+        #[test]
+        fn poll_loop_pins_in_login_rs() {
+            let src = include_str!("app/login.rs");
+            let retry_start = src.find("PollAction::Retry =>").expect("Retry arm");
+            let giveup_start = src.find("PollAction::GiveUp =>").expect("GiveUp arm");
+            let retry_arm = &src[retry_start..giveup_start];
             assert_eq!(
-                super::super::classify_notfound(true, None, None),
-                super::super::NotFoundRoute::ContactImport
+                retry_arm.matches("FetchContactKeys").count(),
+                1,
+                "{retry_arm}"
             );
+            assert!(retry_arm.contains("retry: true"));
+            assert!(retry_arm.contains("fetch_retried.set(true)"));
+            let giveup_arm = &src[giveup_start..giveup_start + 600];
+            assert!(
+                giveup_arm.contains("contact_import::cancel(&addr)"),
+                "{giveup_arm}"
+            );
+
+            // RESULTS is consumed before poll_action is consulted, so a
+            // result that has landed always wins over a retry or give-up.
+            let consume = src.find("RESULTS.with(|m| m.borrow_mut().remove(&addr))");
+            let decide = src.find("poll_action(t, already_retried)");
+            assert!(
+                matches!((consume, decide), (Some(c), Some(d)) if c < d),
+                "RESULTS must be consumed before poll_action"
+            );
+
+            // The start-of-fetch block resets the clock and the retry flag.
+            let start = src
+                .find("pending_address.set(Some(card.inbox_address.clone()))")
+                .expect("start block");
+            let block = &src[start - 200..start + 300];
+            assert!(block.contains("fetch_ticks.set(0)"), "{block}");
+            assert!(block.contains("fetch_retried.set(false)"), "{block}");
+            assert!(block.contains("retry: false"), "{block}");
         }
     }
 }
@@ -2489,7 +2590,10 @@ pub(crate) async fn node_comms(
                     }
                 }
             }
-            NodeAction::FetchContactKeys { inbox_address } => {
+            NodeAction::FetchContactKeys {
+                inbox_address,
+                retry,
+            } => {
                 use std::str::FromStr;
                 let id_result =
                     freenet_stdlib::prelude::ContractInstanceId::from_str(inbox_address.trim());
@@ -2509,6 +2613,20 @@ pub(crate) async fn node_comms(
                         return;
                     }
                 };
+                if retry {
+                    // The first GET may have been answered between the
+                    // retry being queued and this handler running. Then
+                    // there is nothing left to wait for, and re-inserting
+                    // PENDING would orphan the entry (#397).
+                    let answered = contact_import::RESULTS
+                        .with(|m| m.borrow().contains_key(inbox_address.as_str()))
+                        || contact_import::was_recently_resolved(&inbox_id);
+                    if answered {
+                        return;
+                    }
+                } else {
+                    contact_import::forget_resolved(&inbox_id);
+                }
                 contact_import::PENDING.with(|m| {
                     m.borrow_mut().insert(inbox_id, inbox_address.clone());
                 });
@@ -2768,6 +2886,7 @@ pub(crate) async fn node_comms(
                                 let import_addr = contact_import::PENDING
                                     .with(|m| m.borrow_mut().remove(&inbox_id));
                                 if let Some(addr) = import_addr {
+                                    contact_import::note_resolved(inbox_id);
                                     crate::log::error(
                                         format!("inbox GET failed for {key}: {cause}"),
                                         None,
@@ -2782,6 +2901,11 @@ pub(crate) async fn node_comms(
                                             },
                                         );
                                     });
+                                } else if contact_import::was_recently_resolved(&inbox_id) {
+                                    // The other attempt of a retried import (#397).
+                                    crate::log::debug!(
+                                        "late GET error for resolved import {key}: {cause}"
+                                    );
                                 } else {
                                     crate::log::error(
                                         format!("GET error for contract {key}: {cause}"),
@@ -2897,6 +3021,7 @@ pub(crate) async fn node_comms(
                                 let import_addr = contact_import::PENDING
                                     .with(|m| m.borrow_mut().remove(key.id()));
                                 if let Some(inbox_address) = import_addr {
+                                    contact_import::note_resolved(*key.id());
                                     let outcome =
                                         decode_import_fetch(&contract, state.as_ref(), &key);
                                     contact_import::RESULTS.with(|m| {
@@ -3133,6 +3258,11 @@ pub(crate) async fn node_comms(
                                             }
                                         }
                                     }
+                                } else if contact_import::was_recently_resolved(key.id()) {
+                                    // The other attempt of a retried import (#397).
+                                    crate::log::debug!(
+                                        "late GetResponse for resolved import {key}"
+                                    );
                                 } else {
                                     crate::log::error(
                                         format!("GetResponse for unknown contract key: {key}"),
@@ -3739,6 +3869,9 @@ pub(crate) async fn node_comms(
                 // into the pure classifier (see `notfound_routing` tests).
                 let import_addr =
                     contact_import::PENDING.with(|m| m.borrow_mut().remove(&instance_id));
+                if import_addr.is_some() {
+                    contact_import::note_resolved(instance_id);
+                }
                 let own_identity = InboxModel::contract_identity(&key);
                 let own_aft_identity = token_rec_to_id.get(&key).cloned();
                 // The tables hold a copy of the identity from when it loaded,
