@@ -1709,6 +1709,10 @@ fn exportable_identity_index(s: &Space<'_>) -> Result<Option<Vec<u8>>, Failure> 
 /// imported, or a later write there could reuse one. Items that reach this
 /// delegate from a v0.2.x delegate carry no generation: `PutItem` gives them
 /// a fresh one from the counter.
+///
+/// A secret that is over the budget by itself (possible above about 250 KiB)
+/// goes alone on a page larger than `MAX_RESPONSE_BYTES`, since a page holds
+/// whole secrets and leaving it out would lose it.
 pub fn export_for_successor(
     s: &Space<'_>,
     source_generation: u32,
@@ -1731,11 +1735,13 @@ pub fn export_for_successor(
             continue;
         };
         let key = s.full_key(&rel);
-        if !secrets.is_empty() && used + key.len() + value.len() + 32 > budget {
+        // One more for the pair's own array header.
+        let size = 1 + cbor_ints_len(&key) + cbor_ints_len(&value);
+        if !secrets.is_empty() && used + size > budget {
             next = Some(ByteBuf::from(last_rel(&secrets, s)));
             break;
         }
-        used += key.len() + value.len() + 32;
+        used += size;
         secrets.push((key, value));
     }
     let payload = freenet_migrate::ExportedSecrets {
@@ -1749,6 +1755,16 @@ pub fn export_for_successor(
         next,
         session: None,
     })
+}
+
+/// Most bytes `bytes` takes in a freenet-migrate export, which encodes it as a
+/// CBOR array of integers, not a byte string: a header of at most 9 bytes,
+/// then one byte for each value below 24 and two for any other.
+fn cbor_ints_len(bytes: &[u8]) -> usize {
+    9 + bytes
+        .iter()
+        .map(|b| if *b < 24 { 1 } else { 2 })
+        .sum::<usize>()
 }
 
 fn last_rel(secrets: &[(Vec<u8>, Vec<u8>)], s: &Space<'_>) -> Vec<u8> {
