@@ -2,12 +2,12 @@
 # Tag a freenet-email release and push the tag.
 #
 # scripts/release.sh publishes, then opens the published-contract/ snapshot
-# PR (release/v<version>). main only takes squash merges, so the snapshot
+# PR (release/v<version>). release/0.2 only takes squash merges, so the snapshot
 # lands under a new SHA. Once that PR has merged, run this: it finds the
-# `chore(release): v<version> ...` commit on origin/main and tags exactly
+# `chore(release): v<version> ...` commit on origin/release/0.2 and tags exactly
 # that commit, so it cannot tag a later commit or an unmerged state.
 #
-# The snapshot commit records `Published-From: <sha>`, the main commit the
+# The snapshot commit records `Published-From: <sha>`, the release/0.2 commit the
 # webapp was built from. If the snapshot was merged onto any other base,
 # the tagged tree would include code that was never published, so this
 # refuses unless --allow-base-drift is given. It also recomputes the contract
@@ -50,6 +50,12 @@ while [ $# -gt 0 ]; do
 done
 
 TAG="v$VERSION"
+# v0.2.x is released and tagged from its own branch (see release.sh).
+RELEASE_BRANCH="release/0.2"
+case "$VERSION" in
+    0.2.*) ;;
+    *) echo "error: $RELEASE_BRANCH tags only v0.2.x; tag $VERSION from main" >&2; exit 1 ;;
+esac
 
 die() {
     echo "error: $*" >&2
@@ -81,7 +87,7 @@ remote_ref_absent() {
     esac
 }
 
-git fetch -q origin +refs/heads/main:refs/remotes/origin/main
+git fetch -q origin "+refs/heads/$RELEASE_BRANCH:refs/remotes/origin/$RELEASE_BRANCH"
 # Tags only feed the changelog's starting point; a clash with a stale local
 # tag must not stop the release.
 git fetch -q origin --tags 2>/dev/null \
@@ -93,15 +99,15 @@ remote_ref_absent "refs/tags/$TAG" || die "tag $TAG already exists on origin"
 
 if [ -n "$EXPLICIT_SHA" ]; then
     SHA=$(git rev-parse -q --verify "$EXPLICIT_SHA^{commit}") || die "--sha $EXPLICIT_SHA is not a commit"
-    git merge-base --is-ancestor "$SHA" origin/main || die "--sha $EXPLICIT_SHA is not on origin/main"
+    git merge-base --is-ancestor "$SHA" "origin/$RELEASE_BRANCH" || die "--sha $EXPLICIT_SHA is not on origin/$RELEASE_BRANCH"
 else
     # The trailing space keeps v0.2.7 from matching v0.2.70 or v0.2.7-rc1.
     # awk reads to the end (no `exit`): exiting early would SIGPIPE git log,
     # which pipefail turns into a failed lookup on a long history.
-    SHA=$(git log --format='%H%x09%s' origin/main \
+    SHA=$(git log --format='%H%x09%s' "origin/$RELEASE_BRANCH" \
         | awk -F'\t' -v p="chore(release): $TAG " '!found && index($2, p) == 1 { print $1; found = 1 }')
     [ -n "$SHA" ] \
-        || die "no \"chore(release): $TAG ...\" commit on origin/main yet. Merge the release/$TAG PR first."
+        || die "no \"chore(release): $TAG ...\" commit on origin/$RELEASE_BRANCH yet. Merge the release/$TAG PR first."
 
     PUBLISHED_FROM=$(git log -1 --format=%B "$SHA" | sed -n 's/^Published-From: *\([0-9a-f]\{40\}\).*/\1/p' | head -1)
     PARENT=$(git rev-parse "$SHA^")
@@ -198,13 +204,13 @@ git push origin "refs/tags/$TAG" \
 echo "  ✓ tagged $TAG at $SHA and pushed"
 
 # The smoke test reads published-contract/contract-id.txt from the working
-# tree, so bring local main up to the release.
+# tree, so bring the local branch up to the release.
 # The tag is already pushed, so nothing here may fail the script.
-if [ "$(git rev-parse --abbrev-ref HEAD)" = "main" ] && [ -z "$(git status --porcelain)" ] \
-    && git merge-base --is-ancestor HEAD origin/main \
-    && git merge -q --ff-only origin/main 2>/dev/null \
-    && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
-    echo "  ✓ local main fast-forwarded to $(git rev-parse --short HEAD)"
+if [ "$(git rev-parse --abbrev-ref HEAD)" = "$RELEASE_BRANCH" ] && [ -z "$(git status --porcelain)" ] \
+    && git merge-base --is-ancestor HEAD "origin/$RELEASE_BRANCH" \
+    && git merge -q --ff-only "origin/$RELEASE_BRANCH" 2>/dev/null \
+    && [ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$RELEASE_BRANCH")" ]; then
+    echo "  ✓ local $RELEASE_BRANCH fast-forwarded to $(git rev-parse --short HEAD)"
 else
-    echo "  Note: update your main checkout before running scripts/smoke-test-production.sh."
+    echo "  Note: update your checkout before running scripts/smoke-test-production.sh."
 fi

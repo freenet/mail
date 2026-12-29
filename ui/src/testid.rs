@@ -19,6 +19,8 @@ pub(crate) const FM_APP: &str = "fm-app";
 pub(crate) const FM_AVATAR: &str = "fm-avatar";
 pub(crate) const FM_LOGOUT: &str = "fm-logout";
 pub(crate) const FM_SEARCH: &str = "fm-search";
+pub(crate) const FM_DEV_NOTICE: &str = "fm-dev-notice";
+pub(crate) const FM_DEV_NOTICE_DISMISS: &str = "fm-dev-notice-dismiss";
 
 // Sidebar / folders
 pub(crate) const FM_COMPOSE_BTN: &str = "fm-compose-btn";
@@ -186,6 +188,8 @@ mod tests {
             ("fmAvatar", super::FM_AVATAR),
             ("fmLogout", super::FM_LOGOUT),
             ("fmSearch", super::FM_SEARCH),
+            ("fmDevNotice", super::FM_DEV_NOTICE),
+            ("fmDevNoticeDismiss", super::FM_DEV_NOTICE_DISMISS),
             ("fmComposeBtn", super::FM_COMPOSE_BTN),
             ("fmHamburger", super::FM_HAMBURGER),
             ("fmBack", super::FM_BACK),

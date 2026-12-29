@@ -1,5 +1,12 @@
 # Releasing freenet-email
 
+> This is the `release/0.2` branch. It ships v0.2.x UI-only releases from the
+> last commit whose UI uses the v0.2.x delegates. Where this runbook says
+> `main`, read `release/0.2`. The release script here accepts only that branch,
+> equal to origin's, and only 0.2.x versions; the tag script tags only 0.2.x
+> commits that are on `origin/release/0.2`.
+> v0.3.0 and later are released from `main`, with `main`'s copy.
+
 This document is the runbook for cutting a production release.
 
 ## TL;DR

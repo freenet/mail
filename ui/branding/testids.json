@@ -3,6 +3,8 @@
   "fmAvatar": "fm-avatar",
   "fmLogout": "fm-logout",
   "fmSearch": "fm-search",
+  "fmDevNotice": "fm-dev-notice",
+  "fmDevNoticeDismiss": "fm-dev-notice-dismiss",
   "fmComposeBtn": "fm-compose-btn",
   "fmHamburger": "fm-hamburger",
   "fmBack": "fm-back",

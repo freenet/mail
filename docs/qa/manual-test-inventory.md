@@ -234,6 +234,7 @@ add/remove protocol.
 |---|---|---|
 | App renders in sandboxed iframe | auto | offline: `app renders inside a sandboxed iframe` |
 | No overflow at 1280px | auto | offline: `no overflow at 1280px` |
+| "Still in development" notice shows and dismisses | auto | offline (`dev-notice.spec.ts`): `shows on both screens and sits between the top bar and the content`, `dismissing it on one screen dismisses it on the other` |
 | Mobile viewport (Pixel 5 project) | auto (offline) / manual (iso) | offline runs Pixel 5 project; iso harness chromium-only |
 
 ### Network / failure modes

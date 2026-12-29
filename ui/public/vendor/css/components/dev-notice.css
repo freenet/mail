@@ -1,0 +1,21 @@
+/* "Still in development" notice under the top bar. Used by both the .fm-app
+   and the .fm-pre surface, so it is not scoped to either; the colours come
+   from the tokens each of them defines. */
+
+@layer components {
+  .dev-notice {
+    display: flex; align-items: center; justify-content: center;
+    gap: 6px 14px; flex: 0 0 auto;
+    padding: 7px 16px;
+    background: var(--accent-bg); color: var(--ink2);
+    border-bottom: 1px solid var(--line);
+    font-size: 13px; line-height: 1.4;
+  }
+  .dev-notice-dismiss {
+    flex: 0 0 auto; padding: 4px 12px;
+    background: transparent; color: var(--ink2);
+    border: 1px solid var(--ink4); border-radius: 999px;
+    font: inherit; font-size: 12.5px; cursor: pointer;
+  }
+  .dev-notice-dismiss:hover { background: var(--c1); }
+}

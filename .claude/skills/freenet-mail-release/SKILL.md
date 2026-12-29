@@ -5,6 +5,9 @@ description: Production release runbook for freenet-email. Use when the user ask
 
 # Freenet Mail Release
 
+> On the `release/0.2` branch, read `release/0.2` wherever this file says
+> `main`: the release script there releases only v0.2.x, from that branch.
+
 ## When to invoke
 
 - User says: "cut a release", "release v0.X.Y", "publish to production",

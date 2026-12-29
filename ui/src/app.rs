@@ -27,6 +27,7 @@ use crate::{
 pub(crate) mod address_book;
 pub(crate) mod backup_panel;
 pub(crate) mod backup_token;
+pub(crate) mod dev_notice;
 pub(crate) mod login;
 pub(crate) mod settings;
 
@@ -173,6 +174,7 @@ pub(crate) fn app() -> Element {
     // toasts without an extra Signal thread-local.
     use_context_provider(|| crate::toast::ToastQueue::new(Vec::new()));
     let toast = use_context::<crate::toast::ToastQueue>();
+    use_context_provider(|| dev_notice::DevNoticeDismissed(Signal::new(false)));
     // Modal signals lifted to the root so that both the login pane
     // (IdentifiersList) and the inbox (UserInbox → Settings → Contacts)
     // can open these modals. Fixes #158.
@@ -3072,6 +3074,7 @@ fn UserInbox() -> Element {
             "data-font-size": font_size_attr,
             "data-view": data_view,
             Topbar {}
+            dev_notice::DevNotice {}
             div { class: "main",
                 Sidebar {}
                 MessageList {}
