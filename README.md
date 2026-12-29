@@ -14,35 +14,8 @@ between releases.
 > **Status**: pre-alpha. The protocol may still change. Don't store
 > anything you'd mind losing.
 
-## Try it
-
-1. **Install Freenet.** Follow the
-   [Freenet quickstart](https://freenet.org/quickstart/) to get a
-   network-connected node running on `127.0.0.1:7509`.
-
-2. **Open the app at the stable URL:**
-
-   ```
-   http://127.0.0.1:7509/v1/contract/web/122f6AR7PyF8d8mhczuNQM4xrLtBf5t8g2iB7PEVT7KC/
-   ```
-
-   That contract id is the **container contract**: a thin pointer
-   contract that serves a tiny HTML+JS loader, which forwards the browser
-   to the webapp. Its id is byte-stable across every release (see [#198](https://github.com/iduartgomez/freenet-email/issues/198),
-   [#200](https://github.com/iduartgomez/freenet-email/issues/200),
-   [#206](https://github.com/iduartgomez/freenet-email/issues/206)),
-   so once you bookmark it, future releases land automatically without
-   the URL changing.
-
-   The current canonical id is also committed at
-   [`published-contract/container-id.txt`](published-contract/container-id.txt).
-
-3. **Create an identity** in the app. Your private keys live inside
-   the identity delegate, in the Freenet node sandbox — never in
-   browser storage.
-
-4. **Send a message.** The first send burns one Anti-Flood Token,
-   minted automatically by your local node.
+Freenet Mail is still in development. We will add instructions here when
+it is ready to try.
 
 ## How it works
 
@@ -60,8 +33,7 @@ Three on-chain contracts and one delegate make up the system:
   `hash(wasm, ed25519_pubkey)`; the wasm is frozen, so the id stays
   `GeQLXXR8sfGe31BNRJoVxkvGUTnBkufJ4gTaoX5NWnU5` and each release only
   publishes a newly signed UI as its state. This is an internal id that
-  the container contract forwards to: to open or link the app, use the
-  container URL under [Try it](#try-it).
+  the container contract forwards to, so it is not the one to link to.
 - **Inbox contract** ([`contracts/inbox/`](contracts/inbox/)) —
   one per user. Stores ML-KEM-encapsulated, ChaCha20-Poly1305
   encrypted messages, with ML-DSA-65 signatures on every state delta
