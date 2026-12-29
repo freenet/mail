@@ -494,14 +494,11 @@ fn ScrAccount() -> Element {
     let alias_for_panel = alias.clone();
     let panel_key = vk_seed.clone();
 
-    // Restore: route through the existing import-backup modal; close
-    // settings so the modal is visible over the login pane.
-    let mut menu_selection = use_context::<Signal<menu::MenuSelection>>();
+    // Restore: `app()` shows the identities pane's restore form in place of
+    // the inbox, Settings included, while `ImportBackup` is set. Closing the
+    // form brings the inbox back, with Settings closed.
     let mut import_backup = use_context::<Signal<crate::app::login::ImportBackup>>();
-    let on_restore = move |_| {
-        menu_selection.write().close_settings();
-        import_backup.write().0 = true;
-    };
+    let on_restore = move |_| import_backup.write().0 = true;
 
     rsx! {
         div { class: "fm-set-inner",

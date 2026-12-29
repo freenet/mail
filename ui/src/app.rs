@@ -187,6 +187,7 @@ pub(crate) fn app() -> Element {
     use_context_provider(|| crate::toast::ToastQueue::new(Vec::new()));
     let toast = use_context::<crate::toast::ToastQueue>();
     crate::toast::set_root_queue(toast);
+    contact_store::set_view(login_controller, ab_gen);
     // Modal signals lifted to the root so that both the login pane
     // (IdentifiersList) and the inbox (UserInbox → Settings → Contacts)
     // can open these modals. Fixes #158.
@@ -197,6 +198,10 @@ pub(crate) fn app() -> Element {
     // These context providers are still here so both subtrees share the
     // same signal instances.
     use_context_provider(|| Signal::new(login::ImportBackup(false)));
+    // The restore form lives in the identities pane, with its styles and
+    // contexts, so asking for it from the inbox (Settings, Restore) shows that
+    // pane until the form closes.
+    let restoring = use_context::<Signal<login::ImportBackup>>().read().0;
     use_context_provider(|| Signal::new(login::ImportContact::default()));
     use_context_provider(|| Signal::new(login::ShareContact(false)));
     use_context_provider(|| Signal::new(login::SharePending::default()));
@@ -273,7 +278,8 @@ pub(crate) fn app() -> Element {
                         NodeAction::IdentitiesLoaded { identities } => {
                             for loaded in identities {
                                 let identity = Identity::from_info(&loaded.info, UserId::new());
-                                Identity::upsert(identity, user_sig);
+                                let identity = Identity::upsert(identity, user_sig);
+                                address_book::register_identity(&identity);
                             }
                             login_ctl.write().updated = true;
                         }
@@ -355,6 +361,8 @@ pub(crate) fn app() -> Element {
         let u = user.read();
         let branch = if !u.identified {
             "login"
+        } else if restoring {
+            "restore"
         } else if u.logged_id().is_some() {
             "inbox"
         } else {
@@ -377,7 +385,7 @@ pub(crate) fn app() -> Element {
         rsx! {
             login::GetOrCreateIdentity {}
         }
-    } else if let Some(id) = user.read().logged_id() {
+    } else if let Some(id) = user.read().logged_id().filter(|_| !restoring) {
         #[cfg(all(feature = "use-node", not(feature = "no-sync")))]
         {
             inbox

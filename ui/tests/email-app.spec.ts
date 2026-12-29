@@ -1341,6 +1341,47 @@ test.describe("Restore backup card (#52)", () => {
     ).toBeVisible();
   });
 
+  // Settings is open over an inbox, where the form used not to be drawn at
+  // all: the button did nothing, and the form appeared after logging out.
+  test("Restore in Settings opens the form, and closing it returns to the inbox", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await waitForApp(page);
+    await selectIdentity(page, "address1");
+    const app = page.locator('[data-testid="fm-app"]');
+    const paste = page.locator('[data-testid="fm-restore-paste"]');
+    const restore = page.getByRole("button", { name: "Restore…", exact: true });
+
+    await openAccountSettings(page);
+    await restore.click();
+    await expect(paste).toBeVisible();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(paste).toHaveCount(0);
+    await expect(app).toBeVisible();
+    await expect(page.locator(".list-title")).toContainText("Inbox");
+    await expect(page.locator('[data-testid="fm-settings-shell"]')).toHaveCount(0);
+
+    // Restoring works from here too, and leaves the same inbox open.
+    await openAccountSettings(page);
+    await restore.click();
+    await paste.fill(FIXTURE_TOKEN);
+    await page.locator('[data-testid="fm-restore-alias"]').fill("from-settings");
+    await page.locator('[data-testid="fm-restore-submit"]').click();
+    await expect(paste).toHaveCount(0);
+    await expect(app).toBeVisible();
+    await openAccountSettings(page);
+    await expect(page.locator('[data-testid="fm-settings-ident-switcher"]')).toContainText(
+      "address1",
+    );
+    await page.locator('[data-testid="fm-settings-back"]').click();
+    await logout(page);
+    await expect(paste).toHaveCount(0);
+    await expect(
+      page.locator('[data-testid="fm-id-row"][data-alias="from-settings"]'),
+    ).toBeVisible();
+  });
+
   test("pasting a recovery key enables Restore; a bad paste shows an error", async ({
     page,
   }) => {
