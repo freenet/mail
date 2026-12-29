@@ -99,8 +99,14 @@ pub(crate) fn decode(item: &ItemRef, body: &[u8]) -> Option<Contact> {
     if item_for(&record.keys.ml_dsa_vk_bytes) != *item {
         return None;
     }
-    if let Some(notes) = record.v2 {
-        set_v2_notes(&record.keys.ml_dsa_vk_bytes, notes);
+    // Notes the page already holds are at least as new, and a contact removed
+    // while this was being read has none.
+    let vk = &record.keys.ml_dsa_vk_bytes;
+    if let Some(notes) = record.v2
+        && v2_notes(vk).is_none()
+        && !super::address_book::was_removed(vk)
+    {
+        set_v2_notes(vk, notes);
     }
     Some(
         record
@@ -110,51 +116,146 @@ pub(crate) fn decode(item: &ItemRef, body: &[u8]) -> Option<Contact> {
 }
 
 thread_local! {
-    /// While the startup load runs: the signing keys of contacts this page
-    /// saved or removed meanwhile. The load read them before (or while)
-    /// they changed, so the page's own state of each is newer than what the
-    /// load returns.
-    static CHANGED_DURING_LOAD: std::cell::RefCell<Option<std::collections::HashSet<Vec<u8>>>> =
-        const { std::cell::RefCell::new(None) };
+    /// The signals that redraw what shows contacts, from the app root.
+    static VIEW: std::cell::Cell<
+        Option<(
+            dioxus::prelude::Signal<super::login::LoginController>,
+            super::AddressBookGen,
+        )>,
+    > = const { std::cell::Cell::new(None) };
 }
 
-/// The startup contact load is running; dropping it ends the journal.
-pub(crate) struct ContactLoad(());
+/// Remember the app root's signals (set where the root provides them), for a
+/// load running in a detached task, where `use_context` cannot find them.
+pub(crate) fn set_view(
+    login_controller: dioxus::prelude::Signal<super::login::LoginController>,
+    ab_gen: super::AddressBookGen,
+) {
+    VIEW.with(|v| v.set(Some((login_controller, ab_gen))));
+}
 
-impl Drop for ContactLoad {
-    fn drop(&mut self) {
-        CHANGED_DURING_LOAD.with(|c| *c.borrow_mut() = None);
+#[cfg(any(test, feature = "use-node", feature = "example-data"))]
+fn redraw() {
+    use dioxus::prelude::{ReadableExt, WritableExt};
+    if let Some((mut login_controller, mut ab_gen)) = VIEW.with(std::cell::Cell::get) {
+        login_controller.write().updated = true;
+        let prev = *ab_gen.0.peek();
+        ab_gen.0.set(prev.wrapping_add(1));
     }
 }
 
-/// Start journalling contact changes for the startup load.
-pub(crate) fn begin_load() -> ContactLoad {
-    CHANGED_DURING_LOAD.with(|c| *c.borrow_mut() = Some(Default::default()));
-    ContactLoad(())
-}
+/// Retries of a contacts load before it is reported as failed (about 15 s).
+#[cfg(any(test, feature = "use-node", feature = "example-data"))]
+const LOAD_RETRIES: u32 = 4;
 
-fn note_changed(vk: &[u8]) {
-    CHANGED_DURING_LOAD.with(|c| {
-        if let Some(changed) = c.borrow_mut().as_mut() {
-            changed.insert(vk.to_vec());
+/// Load the stored contacts into the address book: at startup, and again when
+/// the migration has brought more. A failed load is retried, then reported: an
+/// empty address book must never look like having no contacts. Never await it
+/// in the node loop, which is what delivers the delegate's answers.
+#[cfg(any(test, feature = "use-node", feature = "example-data"))]
+pub(crate) async fn load_and_report() {
+    let loaded =
+        super::identity_store::with_retries("loading contacts", LOAD_RETRIES, load_all).await;
+    let added = match loaded {
+        Ok(contacts) => add_loaded(contacts),
+        Err(e) => {
+            crate::log::error(format!("loading contacts failed: {e}"), None);
+            crate::toast::push_toast_detached(
+                format!(
+                    "Couldn't load your contacts ({e}). Some or all are missing from your address book until it loads: reload the page to try again."
+                ),
+                crate::toast::ToastLevel::Error,
+            );
+            return;
         }
-    });
+    };
+    for text in added.notices() {
+        crate::toast::push_toast_detached(text, crate::toast::ToastLevel::Warning);
+    }
+    redraw();
+    // #191: prime their inboxes, so that the first send to each works.
+    #[cfg(feature = "use-node")]
+    for contact in &added.contacts {
+        crate::api::prime_loaded_contact(contact).await;
+    }
 }
 
-/// The loaded contacts the page did not change while the load ran: a
-/// contact saved or removed meanwhile keeps the page's state (a removal is
-/// not brought back, an edit not undone).
-pub(crate) fn unchanged_since_load_began(
-    _load: &ContactLoad,
+/// What a load added to the address book, and what the user must be told.
+#[cfg(any(test, feature = "use-node", feature = "example-data"))]
+#[derive(Debug, Default)]
+struct Added {
+    /// The contacts, as they are now shown.
+    #[cfg_attr(not(any(test, feature = "use-node")), allow(dead_code))]
     contacts: Vec<Contact>,
-) -> Vec<Contact> {
-    CHANGED_DURING_LOAD.with(|c| match c.borrow().as_ref() {
-        Some(changed) => contacts
-            .into_iter()
-            .filter(|contact| !changed.contains(&contact.ml_dsa_vk_bytes))
-            .collect(),
-        None => contacts,
-    })
+    /// Names that more than one entry has.
+    clashed: Vec<String>,
+    /// Two contacts share a signing key and not the encryption key.
+    conflicting: bool,
+    /// Contacts the address book refused.
+    rejected: usize,
+}
+
+#[cfg(any(test, feature = "use-node", feature = "example-data"))]
+impl Added {
+    fn notices(&self) -> Vec<String> {
+        let mut texts = Vec::new();
+        if !self.clashed.is_empty() {
+            texts.push(format!(
+                "Some contacts share a name ({}). Each is shown with the start of its address; rename them in Contacts.",
+                self.clashed.join(", ")
+            ));
+        }
+        if self.conflicting {
+            texts.push("Two contacts have the same signing key with different encryption keys, so one may be forged. Sending to them is refused until you verify with the contact and delete the wrong entry in Contacts.".to_string());
+        }
+        if self.rejected > 0 {
+            texts.push(format!(
+                "{} stored contact(s) couldn't be shown (they carry the key of one of your identities).",
+                self.rejected
+            ));
+        }
+        texts
+    }
+}
+
+/// Add the loaded contacts the address book does not show yet. It only adds:
+/// a contact already shown is as new as the stored one or newer (a change is
+/// shown before it is stored), and one the user removed stays removed. So it
+/// does not matter what the page changed during the load, or which of two
+/// loads ends first.
+#[cfg(any(test, feature = "use-node", feature = "example-data"))]
+fn add_loaded(contacts: Vec<Contact>) -> Added {
+    use super::address_book;
+    let mut added = Added::default();
+    let (own, new): (Vec<_>, Vec<_>) = contacts
+        .into_iter()
+        .filter(|c| !address_book::shows(c) && !address_book::was_removed(&c.ml_dsa_vk_bytes))
+        .partition(|c| address_book::is_own_signing_key(&c.ml_dsa_vk_bytes));
+    added.rejected = own.len();
+    // A contact already shown under one of the names gives it up too, or mail
+    // to that name would go to whichever contact came first.
+    for contact in &new {
+        address_book::make_ambiguous(&contact.local_alias);
+    }
+    let (new, clashed) = disambiguate(new, |alias| {
+        super::login::Identity::get_alias(alias).is_some()
+            || address_book::holds_label(alias)
+            || address_book::is_ambiguous_name(alias)
+    });
+    added.clashed = clashed;
+    for contact in new {
+        match address_book::load_contact(contact.clone()) {
+            Ok(()) => {
+                added.conflicting |= address_book::key_conflict(&contact.ml_dsa_vk_bytes);
+                added.contacts.push(contact);
+            }
+            Err(e) => {
+                crate::log::error(format!("address book rejected stored contact: {e}"), None);
+                added.rejected += 1;
+            }
+        }
+    }
+    added
 }
 
 /// Every stored contact.
@@ -180,7 +281,6 @@ pub(crate) async fn load_all() -> Result<Vec<Contact>, CallError> {
 /// That is why this does not use `put_item_merged`, whose "existed, then
 /// gone" rule is right for drafts and wrong here.
 pub(crate) async fn save(contact: &Contact) -> Result<(), CallError> {
-    note_changed(&contact.ml_dsa_vk_bytes);
     let item = item_for(&contact.ml_dsa_vk_bytes);
     store_replacing(
         encode(contact),
@@ -237,7 +337,6 @@ where
 
 /// Remove the contact with verifying key `vk`. Absent is success.
 pub(crate) async fn remove(vk: &[u8]) -> Result<(), CallError> {
-    note_changed(vk);
     let item = item_for(vk);
     remove_with(
         || ops::get_item(item.clone()),
@@ -377,15 +476,9 @@ thread_local! {
     static WRITES: std::cell::RefCell<KeyQueue<Write>> = std::cell::RefCell::new(KeyQueue::new());
 }
 
-/// Journal and queue `write`; `true` when it is the first for its contact
-/// (so a writer must be started).
-///
-/// Journalled when the change is made, not when its write starts: a write
-/// queued behind an earlier one for the same contact may start only after
-/// the startup load has read the contact, and the load must not bring back
-/// a removal (or undo an edit) the page already made.
+/// Queue `write`; `true` when it is the first for its contact (so a writer
+/// must be started).
 fn queue_write(vk: &[u8], write: Write) -> bool {
-    note_changed(vk);
     // The record goes, so its v2 notes go with it: the same key imported
     // again as a legacy contact must route by v1.
     if matches!(write, Write::Remove { .. }) {
@@ -464,6 +557,7 @@ fn report_text(what: &str, e: &CallError) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::address_book;
     use super::*;
 
     fn contact(vk: Vec<u8>) -> Contact {
@@ -479,53 +573,191 @@ mod tests {
         .into_contact("Bob".into(), "from work".into())
     }
 
-    /// A contact removed (or saved) while the startup load ran keeps the
-    /// page's state: the load's older copy does not bring it back.
-    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
-    #[test]
-    fn a_contact_changed_during_the_startup_load_keeps_the_pages_state() {
-        use futures::executor::block_on;
-        let load = begin_load();
-        block_on(remove(&[0x71; 1952])).unwrap();
-        let kept = unchanged_since_load_began(
-            &load,
-            vec![contact(vec![0x71; 1952]), contact(vec![0x72; 1952])],
-        );
-        assert_eq!(kept.len(), 1, "the removed contact is not brought back");
-        assert_eq!(kept[0].ml_dsa_vk_bytes, vec![0x72; 1952]);
-        drop(load);
-        // Outside a load nothing is journaled.
-        block_on(remove(&[0x72; 1952])).unwrap();
-        let load = begin_load();
-        assert_eq!(
-            unchanged_since_load_began(&load, vec![contact(vec![0x72; 1952])]).len(),
-            1
-        );
+    fn named(byte: u8, alias: &str) -> Contact {
+        let mut c = contact(vec![byte; 1952]);
+        c.local_alias = alias.into();
+        c.suggested_alias = None;
+        c
     }
 
-    /// A removal queued during the startup load behind an earlier write for
-    /// the same contact is journalled when it is made, not when its write
-    /// finally starts (after the load has read the contact): the load must
-    /// not bring the removed contact back.
+    fn shown_names() -> Vec<String> {
+        address_book::all_contacts()
+            .iter()
+            .map(|c| c.local_alias.to_string())
+            .collect()
+    }
+
+    fn labelled(contact: &Contact) -> String {
+        clash_label(contact).to_string()
+    }
+
+    /// A load brings a second "bob". The first, already shown under the bare
+    /// name, must give it up: were it left there, mail to "bob" would go to
+    /// whichever contact came first. What the page knows about it is kept.
     #[test]
-    fn a_removal_queued_during_the_load_is_journalled_at_once() {
-        let vk = vec![0x73; 1952];
-        WRITES.with(|w| *w.borrow_mut() = KeyQueue::new());
-        // An earlier save, queued before the load began, is still running.
-        assert!(queue_write(&vk, Write::Save(contact(vk.clone()))));
-        let load = begin_load();
-        let starts_writer = queue_write(
-            &vk,
-            Write::Remove {
-                alias: "Bob".into(),
-            },
-        );
-        assert!(!starts_writer, "queued behind the running save");
-        assert!(
-            unchanged_since_load_began(&load, vec![contact(vk.clone())]).is_empty(),
-            "the load brought back a contact removed while it ran"
-        );
-        WRITES.with(|w| *w.borrow_mut() = KeyQueue::new());
+    fn a_loaded_contact_and_a_shown_one_with_its_name_both_lose_the_name() {
+        address_book::clear_for_test();
+        let (stored, mut first, second) =
+            (named(0x81, "bob"), named(0x81, "bob"), named(0x82, "bob"));
+        assert!(add_loaded(vec![stored.clone()]).notices().is_empty());
+        assert_eq!(shown_names(), ["bob"]);
+        // Edited on this page while the load ran.
+        first.description = "edited".into();
+        address_book::insert_contact(first.clone()).unwrap();
+
+        let added = add_loaded(vec![stored, second.clone()]);
+        assert_eq!(added.clashed, ["bob"]);
+        assert_eq!((added.contacts.len(), added.rejected), (1, 0));
+        let mut labels = [labelled(&first), labelled(&second)];
+        labels.sort();
+        assert_eq!(shown_names(), labels, "each once, neither as bob");
+        assert!(address_book::lookup("bob").is_none());
+        let shown = address_book::contact_by_vk(&first.ml_dsa_vk_bytes).unwrap();
+        assert_eq!(shown.description, "edited");
+        address_book::clear_for_test();
+    }
+
+    /// Two contacts share "bob" and the user verifies one, which stores it
+    /// under its label. A later load, which finds one "bob" stored, must not
+    /// give the name to the other; nor to a third that arrives.
+    #[test]
+    fn a_later_load_does_not_give_an_ambiguous_name_to_one_of_its_contacts() {
+        address_book::clear_for_test();
+        let (first, second) = (named(0x83, "bob"), named(0x84, "bob"));
+        add_loaded(vec![first.clone(), second.clone()]);
+        let names = shown_names();
+        let mut verified = first.clone();
+        verified.local_alias = clash_label(&first);
+        address_book::insert_contact(verified.clone()).unwrap();
+
+        let added = add_loaded(vec![verified.clone(), second.clone()]);
+        assert!(added.contacts.is_empty() && added.notices().is_empty());
+        assert_eq!(shown_names(), names);
+
+        let third = named(0x85, "bob");
+        add_loaded(vec![verified, second, third.clone()]);
+        assert!(address_book::lookup("bob").is_none());
+        assert!(shown_names().contains(&labelled(&third)));
+        address_book::clear_for_test();
+    }
+
+    /// The delegate still held the contact when the load read it.
+    #[test]
+    fn a_load_does_not_bring_back_a_removed_contact() {
+        address_book::clear_for_test();
+        let gone = named(0x86, "bob");
+        set_v2_notes(&gone.ml_dsa_vk_bytes, V2Notes::default());
+        let stored = encode(&gone);
+        add_loaded(vec![gone.clone()]);
+        address_book::remove_contact("bob");
+        V2.with(|n| n.borrow_mut().remove(&gone.ml_dsa_vk_bytes));
+
+        let read = decode(&item_for(&gone.ml_dsa_vk_bytes), &stored).unwrap();
+        assert!(v2_notes(&gone.ml_dsa_vk_bytes).is_none());
+        assert!(add_loaded(vec![read]).contacts.is_empty());
+        assert!(shown_names().is_empty());
+
+        // Adding it again is the user's choice, and holds.
+        address_book::insert_contact(gone.clone()).unwrap();
+        add_loaded(vec![gone]);
+        assert_eq!(shown_names(), ["bob"]);
+        address_book::clear_for_test();
+    }
+
+    /// Two entries had one signing key, and the user deleted the forged one.
+    /// The stored record can still be the forged one's when a load reads it.
+    #[test]
+    fn a_load_does_not_bring_back_the_deleted_side_of_a_key_conflict() {
+        address_book::clear_for_test();
+        let kept = named(0x87, "bob");
+        let mut forged = named(0x87, "mallory");
+        forged.ml_kem_ek_bytes = vec![9; 1184];
+        assert!(add_loaded(vec![kept, forged.clone()]).conflicting);
+        address_book::remove_contact("mallory");
+        add_loaded(vec![forged]);
+        assert_eq!(shown_names(), ["bob"]);
+        address_book::clear_for_test();
+    }
+
+    /// A stored contact with an identity's own key is refused without taking a
+    /// label, which would make the identity's name ambiguous for good.
+    #[test]
+    fn a_loaded_contact_with_an_identitys_key_is_refused_and_leaves_no_label() {
+        address_book::clear_for_test();
+        let info = freenet_mail_protocol::IdentityInfo {
+            addr: freenet_mail_protocol::Addr([44; 24]),
+            vk: crate::test_util::real_vk_bytes(44).into(),
+            ek: vec![44; 1184].into(),
+            alias: "me".into(),
+            description: String::new(),
+            confirmed: true,
+            generation: 1,
+        };
+        let me = super::super::login::Identity::from_info(&info, crate::app::UserId::new());
+        address_book::register_identity(&me);
+        let mut own = named(0, "me");
+        own.ml_dsa_vk_bytes = me.ml_dsa_vk_bytes();
+        let added = add_loaded(vec![own]);
+        assert_eq!((added.contacts.len(), added.rejected), (0, 1));
+        assert!(added.clashed.is_empty());
+        assert!(!address_book::is_ambiguous_name("me"));
+        address_book::clear_for_test();
+    }
+
+    /// The startup load can still be retrying when the migration's load
+    /// begins and ends. What it read may lack what the other showed.
+    #[test]
+    fn two_loads_show_the_same_whichever_ends_first() {
+        let early = || vec![named(0x88, "bob")];
+        let late = || vec![named(0x88, "bob"), named(0x89, "bob"), named(0x8a, "carol")];
+        address_book::clear_for_test();
+        add_loaded(early());
+        add_loaded(late());
+        let in_order = shown_names();
+        address_book::clear_for_test();
+        add_loaded(late());
+        add_loaded(early());
+        assert_eq!(shown_names(), in_order);
+        assert_eq!(in_order.len(), 3);
+        address_book::clear_for_test();
+    }
+
+    /// Reading a contact's stored record does not undo the v2 notes the page
+    /// has written since.
+    #[test]
+    fn a_load_does_not_put_back_older_v2_notes() {
+        let c = contact(vec![0x8b; 1952]);
+        let vk = &c.ml_dsa_vk_bytes;
+        let notes = |label: &str| V2Notes {
+            label: Some(label.into()),
+            invited: Vec::new(),
+        };
+        set_v2_notes(vk, notes("old"));
+        let stored = encode(&c);
+        set_v2_notes(vk, notes("new"));
+        decode(&item_for(vk), &stored).unwrap();
+        assert_eq!(v2_notes(vk), Some(notes("new")));
+        V2.with(|n| n.borrow_mut().remove(vk));
+        decode(&item_for(vk), &stored).unwrap();
+        assert_eq!(v2_notes(vk), Some(notes("old")), "read when it has none");
+        V2.with(|n| n.borrow_mut().remove(vk));
+    }
+
+    /// What the migration calls once it has written contacts: they are in the
+    /// address book with no page load.
+    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
+    #[test]
+    fn contacts_stored_since_startup_are_shown_by_another_load() {
+        use futures::executor::block_on;
+        address_book::clear_for_test();
+        block_on(load_and_report());
+        let c = named(0x8c, "moved over");
+        block_on(save(&c)).unwrap();
+        assert!(!shown_names().contains(&"moved over".to_string()));
+        block_on(load_and_report());
+        assert!(shown_names().contains(&"moved over".to_string()));
+        block_on(remove(&c.ml_dsa_vk_bytes)).unwrap();
+        address_book::clear_for_test();
     }
 
     /// Writes for one contact run in the order they were made; a writer is

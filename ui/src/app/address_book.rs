@@ -263,6 +263,11 @@ thread_local! {
     /// from the label's shape, so a contact the user named `bob~work` is an
     /// ordinary contact.
     static RELABELLED: RefCell<HashMap<String, Rc<str>>> = RefCell::new(HashMap::new());
+
+    /// The signing keys of contacts removed on this page. A load can read a
+    /// contact before its removal is stored, and must not bring it back.
+    static REMOVED: RefCell<std::collections::HashSet<Vec<u8>>> =
+        RefCell::new(std::collections::HashSet::new());
 }
 
 /// Record that the contact now shown as `label` lost the alias `original`.
@@ -484,31 +489,42 @@ fn bump_address_book_gen() {
 /// is never overwritten silently: it moves to its clash label
 /// (`alias~<address>`, as [`super::contact_store::disambiguate`] would have
 /// given it) and the user is told, whichever loaded first.
+///
+/// A contact that carries the identity's signing key is taken out, as
+/// [`load_contact`] would have refused it had the identity come first: its
+/// card may name another encryption key.
 pub fn register_identity(identity: &Identity) {
+    let vk = identity.ml_dsa_vk_bytes();
+    let own_cards: Vec<Contact> = all_contacts()
+        .into_iter()
+        .filter(|c| c.ml_dsa_vk_bytes == vk)
+        .collect();
+    for card in &own_cards {
+        remove_contact(&card.local_alias);
+    }
+    if !own_cards.is_empty() {
+        crate::toast::push_toast_detached(
+            format!(
+                "A contact carries the key of your identity \"{}\", so it isn't shown in Contacts.",
+                identity.alias
+            ),
+            crate::toast::ToastLevel::Warning,
+        );
+    }
     let moved = ADDRESS_BOOK.with(|ab| {
         let mut ab = ab.borrow_mut();
-        let displaced = match ab.get(identity.alias.as_ref()) {
-            Some(Entry::Contact(c)) => Some(c.clone()),
-            _ => None,
-        };
-        let moved = displaced.map(|mut c| {
-            let original = c.local_alias.clone();
-            // Never onto an entry that already holds the clash label.
-            c.local_alias = free_label(&ab, super::contact_store::clash_label(&c));
-            note_relabelled(&c.local_alias, &original);
-            ab.insert(c.local_alias.to_string(), Entry::Contact(c));
-            original
-        });
+        let moved = relabel_contact(&mut ab, &identity.alias);
         ab.insert(
             identity.alias.to_string(),
             Entry::Own(Box::new(identity.clone())),
         );
         moved
     });
-    if let Some(alias) = moved {
+    if moved {
         crate::toast::push_toast_detached(
             format!(
-                "A contact shares the name \"{alias}\" with your identity. The contact is shown with the start of its address; rename it in Contacts."
+                "A contact shares the name \"{}\" with your identity. The contact is shown with the start of its address; rename it in Contacts.",
+                identity.alias
             ),
             crate::toast::ToastLevel::Warning,
         );
@@ -527,7 +543,7 @@ pub fn insert_contact(contact: Contact) -> Result<(), String> {
     insert(contact, false)
 }
 
-/// Add a contact the mail delegate already holds (the startup load). Unlike
+/// Add a contact the mail delegate already holds (`contact_store`'s load). Unlike
 /// [`insert_contact`] it keeps a contact whose signing key another one
 /// shares: stored data must not vanish on load (which of the two survived
 /// would depend on load order). Two entries with one signing key and
@@ -535,6 +551,61 @@ pub fn insert_contact(contact: Contact) -> Result<(), String> {
 /// refuses to send to until the user deletes one ([`key_conflict`]).
 pub fn load_contact(contact: Contact) -> Result<(), String> {
     insert(contact, true)
+}
+
+/// Whether this very contact (both keys) is shown, under any name.
+pub(crate) fn shows(contact: &Contact) -> bool {
+    ADDRESS_BOOK.with(|ab| {
+        ab.borrow().values().any(|e| {
+            matches!(e, Entry::Contact(c) if c.ml_dsa_vk_bytes == contact.ml_dsa_vk_bytes
+                && c.ml_kem_ek_bytes == contact.ml_kem_ek_bytes)
+        })
+    })
+}
+
+/// Whether the contact with signing key `vk` was removed on this page.
+pub(crate) fn was_removed(vk: &[u8]) -> bool {
+    REMOVED.with(|r| r.borrow().contains(vk))
+}
+
+/// Whether `vk` is the signing key of one of the user's own identities.
+pub(crate) fn is_own_signing_key(vk: &[u8]) -> bool {
+    ADDRESS_BOOK.with(|ab| {
+        ab.borrow()
+            .values()
+            .any(|e| matches!(e, Entry::Own(id) if id.ml_dsa_vk_bytes() == vk))
+    })
+}
+
+/// Another contact named `alias` is about to be shown: a contact shown under
+/// that name moves to its clash label, so that the name stands for neither. A
+/// clash label itself stays where it is; the newcomer gets another.
+pub(crate) fn make_ambiguous(alias: &str) {
+    if is_relabelled(alias) {
+        return;
+    }
+    if ADDRESS_BOOK.with(|ab| relabel_contact(&mut ab.borrow_mut(), alias)) {
+        bump_address_book_gen();
+    }
+}
+
+/// Move the contact shown as `alias`, if there is one, to its clash label.
+fn relabel_contact(ab: &mut HashMap<String, Entry>, alias: &str) -> bool {
+    let Some(Entry::Contact(c)) = ab.get(alias) else {
+        return false;
+    };
+    let mut c = c.clone();
+    // Never onto an entry that already holds the clash label.
+    c.local_alias = free_label(ab, super::contact_store::clash_label(&c));
+    note_relabelled(&c.local_alias, alias);
+    ab.remove(alias);
+    ab.insert(c.local_alias.to_string(), Entry::Contact(c));
+    true
+}
+
+/// Whether an entry of any kind is shown under `label`.
+pub(crate) fn holds_label(label: &str) -> bool {
+    ADDRESS_BOOK.with(|ab| ab.borrow().contains_key(label))
 }
 
 /// Whether two contacts carry `vk` with different encryption keys: one of
@@ -644,16 +715,17 @@ pub fn persist_after_removal(vk: &[u8]) -> PersistAfterRemoval {
 pub fn remove_contact(alias: &str) {
     let removed = ADDRESS_BOOK.with(|ab| {
         let mut ab = ab.borrow_mut();
-        if matches!(ab.get(alias), Some(Entry::Contact(_))) {
-            ab.remove(alias);
-            true
-        } else {
-            false
-        }
+        let Some(Entry::Contact(c)) = ab.get(alias) else {
+            return None;
+        };
+        let vk = c.ml_dsa_vk_bytes.clone();
+        ab.remove(alias);
+        Some(vk)
     });
-    if !removed {
+    let Some(vk) = removed else {
         return;
-    }
+    };
+    REMOVED.with(|r| r.borrow_mut().insert(vk));
     let original = RELABELLED.with(|r| r.borrow_mut().remove(alias));
     if let Some(original) = original
         && let [last] = relabelled_from(&original).as_slice()
@@ -1026,6 +1098,7 @@ pub fn contact_by_vk(vk_bytes: &[u8]) -> Option<Contact> {
 pub fn clear_for_test() {
     ADDRESS_BOOK.with(|ab| ab.borrow_mut().clear());
     RELABELLED.with(|r| r.borrow_mut().clear());
+    REMOVED.with(|r| r.borrow_mut().clear());
     bump_address_book_gen();
 }
 
@@ -1680,6 +1753,36 @@ mod tests {
         }
         assert_eq!(entry_is_own("clash-alice"), Some(true));
         assert_eq!(entry_is_own(&label), Some(false));
+    }
+
+    /// A stored card can carry the signing key of one of your identities, with
+    /// an encryption key that is not yours. It is not sent to, whichever of
+    /// the two arrives first, and a later load does not bring it back.
+    #[test]
+    fn a_contact_with_an_identitys_signing_key_goes_when_the_identity_arrives() {
+        reset_address_book();
+        let me = real_own_identity("own-me", 41);
+        let card = |alias: &str| Contact {
+            ml_kem_ek_bytes: vec![42; 1184],
+            ..real_contact(alias, 41)
+        };
+        insert_contact(real_contact("own-bob", 43)).unwrap();
+        load_contact(card("own-card")).unwrap();
+        register_identity(&me);
+        assert_eq!(entry_is_own("own-me"), Some(true));
+        assert_eq!(entry_is_own("own-card"), None);
+        assert_eq!(entry_is_own("own-bob"), Some(false), "others stay");
+        assert!(was_removed(&me.ml_dsa_vk_bytes()));
+
+        // The same under the identity's own name: it leaves no label behind
+        // that would make the name ambiguous.
+        reset_address_book();
+        load_contact(card("own-me")).unwrap();
+        register_identity(&me);
+        assert_eq!(entry_is_own("own-me"), Some(true));
+        assert!(all_contacts().is_empty());
+        assert!(!is_ambiguous_name("own-me"));
+        reset_address_book();
     }
 
     /// A contact moved to its clash label lost the bare alias because it is

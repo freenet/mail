@@ -124,8 +124,9 @@ async fn refresh(status: Option<&JournalStatus>) {
     view.report = report;
 }
 
-/// Everything that follows the first identity listing: the walk, the list
-/// again if it brought anything, and confirming identities that have an inbox.
+/// Everything that follows the first identity listing: the walk, the list and
+/// the contacts again if it brought any, and confirming identities that have
+/// an inbox.
 #[cfg(any(feature = "use-node", feature = "example-data"))]
 pub(crate) async fn after_listing<T, I>(transport: T, mut inbox: I)
 where
@@ -144,6 +145,9 @@ where
     }
     if !outcome.counts.is_empty() || outcome.released_markers {
         load_identities().await;
+    }
+    if outcome.counts.contacts > 0 {
+        crate::app::contact_store::load_and_report().await;
     }
     {
         let mut view = MIGRATION.write();

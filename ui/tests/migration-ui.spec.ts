@@ -60,6 +60,11 @@ test("the notice says what moved, discloses retries and offers the recovery key"
   ).toContainText("fmail-key-1:");
 });
 
+test("a contact that moved is listed without reloading the page", async ({ page }) => {
+  await open(page, "data");
+  await expect(page.locator('[data-testid="contact-row"][data-alias="bob"]')).toBeVisible();
+});
+
 test("mail of an alias no identity has can be moved to one, and the notice can be dismissed", async ({
   page,
 }) => {

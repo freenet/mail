@@ -11,7 +11,8 @@ use crate::migration::successor::V1InboxReader;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Node {
-    /// A v0.2.7 identity and its mail, plus mail under an alias no identity has.
+    /// A v0.2.7 identity and its mail, a contact an older version held, and
+    /// mail under an alias no identity has.
     Data,
     Silent,
     NotInstalled,
@@ -47,6 +48,13 @@ impl LegacyTransport for Node {
         match self {
             Node::Silent => LegacyReply::NoAnswer("no reply in time".to_string()),
             Node::NotInstalled => LegacyReply::NotInstalled,
+            Node::Data
+                if IDENTITY_LINEAGE
+                    .iter()
+                    .any(|e| is(e) && e.generation == 205) =>
+            {
+                LegacyReply::Answer(golden("identity_state_contact"))
+            }
             Node::Data if IDENTITY_LINEAGE.iter().any(is) => {
                 LegacyReply::Answer(golden("identity_state_seeded"))
             }

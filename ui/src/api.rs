@@ -411,6 +411,14 @@ mod notfound_routing {
     }
 }
 
+/// [`prime_contact_inbox`] from a task outside the node loop.
+#[cfg(feature = "use-node")]
+pub(crate) async fn prime_loaded_contact(contact: &crate::app::address_book::Contact) {
+    if let Some(mut client) = WEB_API_SENDER.get().cloned() {
+        prime_contact_inbox(&mut client, contact).await;
+    }
+}
+
 /// #191: prime a contact's inbox contract on this node (GET with subscribe),
 /// so the first send to a known contact after a reload does not fail for
 /// lack of the contract's parameters. Derived under the contact's advertised
@@ -1882,10 +1890,6 @@ fn reclaim_flags_when_current(
 #[cfg(feature = "use-node")]
 const DECRYPT_RETRIES: u32 = 3;
 
-/// Retries of the startup contacts load before it is reported as failed.
-#[cfg(feature = "use-node")]
-const CONTACT_LOAD_RETRIES: u32 = 3;
-
 /// Decrypt `pending` in the mail delegate and add the messages to inbox
 /// `key`. Runs in a task: the node loop delivers the delegate's answers, so
 /// it must never wait for one.
@@ -2011,99 +2015,9 @@ pub(crate) async fn node_comms(
     // as `NodeAction::IdentitiesLoaded`.
     crate::app::identity_store::spawn_detached(crate::app::identity_store::load_and_report());
 
-    // Contacts live in the mail delegate. Load them into the address book;
-    // the call runs in its own task because this loop is what delivers the
-    // delegate's answers.
-    {
-        let (mut login_controller, mut ab_gen) = (login_controller, ab_gen);
-        // spawn_forever: this loop can be polled with no scope on the stack,
-        // where a scoped `spawn` panics (empty scope stack).
-        let _task = dioxus::core::spawn_forever(async move {
-            // A failed load is retried a few times, then reported: an empty
-            // address book must never look like having no contacts.
-            let mut attempt = 0u32;
-            let journal = crate::app::contact_store::begin_load();
-            let loaded = loop {
-                match crate::app::contact_store::load_all().await {
-                    Err(e) if attempt < CONTACT_LOAD_RETRIES => {
-                        crate::log::error(format!("loading contacts failed, retrying: {e}"), None);
-                        attempt += 1;
-                        gloo_timers::future::TimeoutFuture::new(1_000 << attempt).await;
-                    }
-                    other => break other,
-                }
-            };
-            match loaded {
-                Ok(contacts) => {
-                    let contacts =
-                        crate::app::contact_store::unchanged_since_load_began(&journal, contacts);
-                    drop(journal);
-                    let (contacts, clashed) =
-                        crate::app::contact_store::disambiguate(contacts, |alias| {
-                            crate::app::login::Identity::get_alias(alias).is_some()
-                        });
-                    if !clashed.is_empty() {
-                        crate::toast::push_toast_detached(
-                            format!(
-                                "Some contacts share a name ({}). Each is shown with the start of its address; rename them in Contacts.",
-                                clashed.join(", ")
-                            ),
-                            crate::toast::ToastLevel::Warning,
-                        );
-                    }
-                    let mut client = WEB_API_SENDER.get().cloned();
-                    let (mut conflicting, mut rejected) = (false, 0u32);
-                    for contact in contacts {
-                        // #191: contacts arrive here after a reload, so prime
-                        // their inboxes as the rehydrate path does.
-                        if let Some(client) = client.as_mut() {
-                            prime_contact_inbox(client, &contact).await;
-                        }
-                        let vk = contact.ml_dsa_vk_bytes.clone();
-                        match crate::app::address_book::load_contact(contact) {
-                            Ok(()) if crate::app::address_book::key_conflict(&vk) => {
-                                conflicting = true;
-                            }
-                            Ok(()) => {}
-                            Err(e) => {
-                                crate::log::error(
-                                    format!("address book rejected stored contact: {e}"),
-                                    None,
-                                );
-                                rejected += 1;
-                            }
-                        }
-                    }
-                    if conflicting {
-                        crate::toast::push_toast_detached(
-                            "Two contacts have the same signing key with different encryption keys, so one may be forged. Sending to them is refused until you verify with the contact and delete the wrong entry in Contacts.".to_string(),
-                            crate::toast::ToastLevel::Warning,
-                        );
-                    }
-                    if rejected > 0 {
-                        crate::toast::push_toast_detached(
-                            format!(
-                                "{rejected} stored contact(s) couldn't be shown (they carry the key of one of your identities)."
-                            ),
-                            crate::toast::ToastLevel::Warning,
-                        );
-                    }
-                    login_controller.write().updated = true;
-                    let prev = *ab_gen.0.read();
-                    *ab_gen.0.write() = prev.wrapping_add(1);
-                }
-                Err(e) => {
-                    crate::log::error(format!("loading contacts failed: {e}"), None);
-                    crate::toast::push_toast_detached(
-                        format!(
-                            "Couldn't load your contacts ({e}). Your address book looks empty until it loads: reload the page to try again."
-                        ),
-                        crate::toast::ToastLevel::Error,
-                    );
-                }
-            }
-        });
-    }
+    // Contacts live in the mail delegate too, and load the same way: in a task
+    // of their own, because this loop is what delivers the delegate's answers.
+    crate::app::identity_store::spawn_detached(crate::app::contact_store::load_and_report());
 
     /// The identities the mail delegate holds, read at startup: restore
     /// their runtime wiring lost on reload (inbox routing + AFT-record
