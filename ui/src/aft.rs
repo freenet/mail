@@ -8,10 +8,9 @@ use freenet_mail_wire_v1::aft::{
     TokenDelegateParameters,
 };
 use freenet_stdlib::client_api::{ContractRequest, DelegateRequest};
-use freenet_stdlib::prelude::UpdateData::{Delta, State as StateUpdate};
 use freenet_stdlib::prelude::{
     ApplicationMessage, CodeHash, ContractInstanceId, ContractKey, DelegateKey, InboundDelegateMsg,
-    Parameters, State, UpdateData,
+    Parameters, State, StateDelta, UpdateData,
 };
 
 use freenet_mail_wire_v1::inbox::InboxParams;
@@ -172,19 +171,6 @@ struct PendingAssignmentRegister {
     inbox: InboxContract,
 }
 
-/// Pick the cheapest (lowest-cost) tier the sender has available that
-/// satisfies the recipient's `minimum_tier` requirement (#152).
-///
-/// "Cheapest" means the shortest-period tier: `Min1 < Min5 < Min10 <
-/// … < Day365`. Returns the lowest `t` in `available` such that
-/// `t >= required`, or `None` if no available tier qualifies.
-///
-/// This is pure and host-side–testable so the selection logic can be
-/// unit-tested without spinning up a delegate.
-pub(crate) fn pick_spend_tier(available: &[Tier], required: Tier) -> Option<Tier> {
-    available.iter().copied().filter(|&t| t >= required).min()
-}
-
 /// Build an `AllocationCriteria` from the recipient's `InboxParams`
 /// policy (#85). Pure / testable: factored out of `assign_token` so a
 /// host-side unit test can verify that the criteria the AFT delegate
@@ -201,6 +187,62 @@ pub(crate) fn build_recipient_criteria(
         token_record,
     )
     .map_err(|e| format!("{e}").into())
+}
+
+/// The request that asks the token generator for one token.
+///
+/// It asks for exactly the tier the recipient requires, the cheapest one
+/// their inbox accepts. `records` lists the tokens already spent, not tokens
+/// held, so it has no say in the tier: the generator checks it for a free
+/// slot and answers `NoFreeSlot` if there is none.
+fn token_request(
+    delegate: &DelegateKey,
+    records: TokenAllocationRecord,
+    required_tier: Tier,
+    max_age_secs: u64,
+    token_record: ContractInstanceId,
+    assignment_hash: AssignmentHash,
+) -> Result<RequestNewToken, DynError> {
+    static REQUEST_ID: AtomicU32 = AtomicU32::new(0);
+    Ok(RequestNewToken {
+        request_id: REQUEST_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        delegate_id: delegate.clone().into(),
+        criteria: build_recipient_criteria(required_tier, max_age_secs, token_record)?,
+        records,
+        assignment_hash,
+    })
+}
+
+/// Add the assignments `record` does not hold yet, keeping each tier in slot
+/// order (`TokenAllocationRecord::assignment_exists` binary-searches it).
+fn merge_assignments(
+    record: &mut TokenAllocationRecord,
+    new: impl IntoIterator<Item = TokenAssignment>,
+) {
+    for assignment in new {
+        match record.get_mut_tier(&assignment.tier) {
+            Some(held) => {
+                if !held
+                    .iter()
+                    .any(|a| a.assignment_hash == assignment.assignment_hash)
+                {
+                    held.push(assignment);
+                    held.sort_unstable();
+                }
+            }
+            None => record.insert(assignment.tier, vec![assignment]),
+        }
+    }
+}
+
+/// The assignments in a delta of the record contract, which is either a
+/// single assignment or a record of the new ones.
+fn assignments_in(delta: StateDelta<'_>) -> Result<Vec<TokenAssignment>, DynError> {
+    if let Ok(assignment) = TokenAssignment::try_from(delta.clone()) {
+        return Ok(vec![assignment]);
+    }
+    let record = TokenAllocationRecord::try_from(delta)?;
+    Ok(record.into_iter().flat_map(|(_, new)| new).collect())
 }
 
 impl AftRecords {
@@ -373,28 +415,22 @@ impl AftRecords {
         // the inbox contract's `update_state` requires(AFT) signal resolve
         // via `fetch_related_via_network` on the receiver side.
         if let Some(sender) = sender {
-            RECORDS.with(|recs| {
-                let mut recs = recs.borrow_mut();
-                let entry = recs
-                    .entry(sender)
-                    .or_insert_with(|| TokenAllocationRecord::new(HashMap::new()));
-                let tier = confirmed.record.tier;
-                let mut assignments = entry
-                    .get_tier(&tier)
-                    .map(|s| s.to_vec())
-                    .unwrap_or_default();
-                if !assignments
-                    .iter()
-                    .any(|a| a.assignment_hash == confirmed.record.assignment_hash)
-                {
-                    assignments.push(confirmed.record.clone());
-                    entry.insert(tier, assignments);
-                }
-            });
+            Self::note_spent(sender, confirmed.record.clone());
         }
         // we have a valid token now, so we can update the inbox contract
         MessageModel::finish_sending(client, confirmed.record, confirmed.inbox).await?;
         Ok(())
+    }
+
+    /// Add a confirmed assignment to the cached record of `sender`.
+    fn note_spent(sender: Identity, assignment: TokenAssignment) {
+        RECORDS.with(|recs| {
+            let mut recs = recs.borrow_mut();
+            let record = recs
+                .entry(sender)
+                .or_insert_with(|| TokenAllocationRecord::new(HashMap::new()));
+            merge_assignments(record, [assignment]);
+        });
     }
 
     pub async fn allocated_assignment(
@@ -469,8 +505,6 @@ impl AftRecords {
         generator_id: &Identity,
         assignment_hash: [u8; 32],
     ) -> Result<DelegateKey, DynError> {
-        static REQUEST_ID: AtomicU32 = AtomicU32::new(0);
-
         // AFT token signing reuses the identity's ML-DSA-65 key. The v1
         // token-generator delegate's parameters carry its seed, so the mail
         // delegate hands them out for this transitional path only
@@ -537,39 +571,14 @@ impl AftRecords {
             tier = recipient_required_tier,
             age = recipient_max_age_secs,
         ));
-        // Pick the cheapest tier the sender has available that still satisfies
-        // the recipient's minimum (#152). Collect available tiers from the
-        // cached record so we prefer a Min10 slot over a Day1 when both exist.
-        // Filter out empty Vecs: a key with no assignments is not a usable
-        // tier — including it would mislead pick_spend_tier into thinking
-        // the sender has tokens at that level (fix #160 bug 1).
-        let available_tiers: Vec<Tier> = (&records)
-            .into_iter()
-            .filter(|(_, v)| !v.is_empty())
-            .map(|(t, _)| *t)
-            .collect();
-        // Distinguish two None cases (fix #160 bug 2):
-        // - Empty pool (no tiers at all, fresh install): the delegate still
-        //   gets to decide — fall through with the recipient's required tier
-        //   so the delegate can attempt a fresh mint.
-        // - Non-empty pool but no tier qualifies (e.g. sender only has Min1,
-        //   recipient requires Min10): reject early with a user-visible error
-        //   rather than asking the delegate for a tier we don't hold.
-        let spend_tier = match pick_spend_tier(&available_tiers, recipient_required_tier) {
-            Some(t) => t,
-            None if available_tiers.is_empty() => recipient_required_tier,
-            None => {
-                return Err(format_insufficient_tier_toast(recipient_required_tier).into());
-            }
-        };
-        let criteria = build_recipient_criteria(spend_tier, recipient_max_age_secs, token_record)?;
-        let token_request = TokenDelegateMessage::RequestNewToken(RequestNewToken {
-            request_id: REQUEST_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
-            delegate_id: delegate_key.clone().into(),
-            criteria,
+        let token_request = TokenDelegateMessage::RequestNewToken(token_request(
+            &delegate_key,
             records,
+            recipient_required_tier,
+            recipient_max_age_secs,
+            token_record,
             assignment_hash,
-        });
+        )?);
         let request = DelegateRequest::ApplicationMessages {
             key: delegate_key.clone(),
             params: delegate_params.try_into()?,
@@ -645,28 +654,36 @@ impl AftRecords {
         });
     }
 
+    /// Apply an update of `identity`'s record contract to the cached record:
+    /// a state replaces it, a delta (only what is new) is merged into it.
     pub fn update_record(identity: Identity, update_data: UpdateData) -> Result<(), DynError> {
-        let record = match update_data {
-            StateUpdate(state) => {
-                crate::log::debug!(
-                    "updating aft record for `{}` with whole state",
-                    identity.alias()
-                );
-                TokenAllocationRecord::try_from(state)?
-            }
-            Delta(delta) => {
-                crate::log::debug!("updating aft record for `{}` with delta", identity.alias());
-                TokenAllocationRecord::try_from(delta)?
-            }
+        crate::log::debug!("updating aft record for `{}`", identity.alias());
+        let (state, new) = match update_data {
+            UpdateData::State(state) => (Some(state), Vec::new()),
+            UpdateData::Delta(delta) => (None, assignments_in(delta)?),
+            UpdateData::StateAndDelta { state, delta } => (Some(state), assignments_in(delta)?),
             _ => {
                 return Err(DynError::from(
                     "Unexpected update data type while updating the record",
                 ));
             }
         };
+        let state = state.map(TokenAllocationRecord::try_from).transpose()?;
         RECORDS.with(|recs| {
             let recs = &mut *recs.borrow_mut();
-            recs.insert(identity, record);
+            if let Some(mut record) = state {
+                merge_assignments(&mut record, new);
+                recs.insert(identity, record);
+            } else if let Some(record) = recs.get_mut(&identity) {
+                merge_assignments(record, new);
+            } else {
+                // Cached as the record, a delta would hide the tokens spent
+                // before it. The GET that loads the record brings these too.
+                crate::log::debug!(
+                    "aft delta for `{}` before its record loaded",
+                    identity.alias()
+                );
+            }
         });
         Ok(())
     }
@@ -766,9 +783,9 @@ pub(crate) fn format_failure_toast(reason: &FailureReason, recipient: Option<&st
         FailureReason::NoFreeSlot { criteria, .. } => {
             let label = tier_label(criteria.frequency);
             format!(
-                "Can't send: no {label} available for {recipient}. \
-                 Check Settings → AFT to mint {label}s, or ask {recipient} \
-                 to relax their policy.",
+                "Can't send: no {label} is free for {recipient} right now. \
+                 More become free with time (Settings → AFT shows how many \
+                 you have used), or ask {recipient} to relax their policy.",
             )
         }
     }
@@ -781,7 +798,7 @@ pub(crate) fn format_expired_assignment_toast(tier: Tier) -> String {
     let label = tier_label(tier);
     format!(
         "Can't send: the {label} assignment timed out. \
-         Your tokens may have expired — mint new ones in Settings → AFT."
+         Try again, or check Settings → AFT."
     )
 }
 
@@ -792,22 +809,6 @@ pub(crate) fn format_no_record_toast() -> String {
     "Can't send: your token record hasn't loaded yet. \
      Wait a moment and try again, or check Settings → AFT."
         .to_string()
-}
-
-/// Build a user-facing toast message when the sender's token pool is
-/// non-empty but contains no tier that satisfies the recipient's
-/// `minimum_tier` requirement.
-///
-/// Distinct from `format_no_record_toast` (record missing entirely) and
-/// from `format_failure_toast(NoFreeSlot)` (delegate rejected the request
-/// after we asked). This error fires *before* the delegate request because
-/// asking for a tier we don't hold would always fail — surfacing it here
-/// gives the user an actionable message immediately (#160).
-pub(crate) fn format_insufficient_tier_toast(required: Tier) -> String {
-    format!(
-        "Insufficient tier — your tokens are too low to send to this recipient \
-         (requires {required}). Mint higher-tier tokens in Settings → AFT.",
-    )
 }
 
 #[cfg(test)]
@@ -1139,156 +1140,170 @@ mod tests {
         );
     }
 
-    // --- pick_spend_tier tests (#152) ------------------------------------
+    // --- the record is a ledger of SPENT tokens, not a balance ------------
 
-    /// Sender has [Min10, Hour1, Day1]; recipient requires Min10.
-    /// Cheapest satisfying tier is Min10.
-    #[test]
-    fn pick_spend_tier_picks_cheapest_satisfying() {
-        let available = vec![Tier::Min10, Tier::Hour1, Tier::Day1];
-        assert_eq!(
-            pick_spend_tier(&available, Tier::Min10),
-            Some(Tier::Min10),
-            "cheapest satisfying tier must be Min10"
-        );
+    /// A spent token: `minute` picks its slot, `hash` its message.
+    fn spent(tier: Tier, minute: i64, hash: u8) -> TokenAssignment {
+        TokenAssignment {
+            tier,
+            time_slot: DateTime::from_timestamp(minute * 60, 0).unwrap(),
+            assignment_hash: [hash; 32],
+            ..crate::test_util::test_assignment()
+        }
     }
 
-    /// Sender has [Hour1, Day1]; recipient requires Min10.
-    /// Min10 is absent, so the next cheapest qualifying tier is Hour1.
-    #[test]
-    fn pick_spend_tier_falls_back_to_next_cheapest() {
-        let available = vec![Tier::Hour1, Tier::Day1];
-        assert_eq!(
-            pick_spend_tier(&available, Tier::Min10),
-            Some(Tier::Hour1),
-            "should fall back to Hour1 when Min10 is absent"
-        );
+    fn record_of(assignments: &[TokenAssignment]) -> TokenAllocationRecord {
+        let mut tiers: HashMap<Tier, Vec<TokenAssignment>> = HashMap::new();
+        for a in assignments {
+            tiers.entry(a.tier).or_default().push(a.clone());
+        }
+        TokenAllocationRecord::new(tiers)
     }
 
-    /// Sender only has [Min1]; recipient requires Min10.
-    /// Min1 is cheaper than the minimum, so no tier qualifies.
-    #[test]
-    fn pick_spend_tier_none_when_all_cheaper_than_required() {
-        let available = vec![Tier::Min1];
-        assert_eq!(
-            pick_spend_tier(&available, Tier::Min10),
-            None,
-            "no tier satisfies min10 when only min1 is available"
-        );
+    fn requested_tier(record: TokenAllocationRecord, required: Tier) -> Result<Tier, String> {
+        let delegate = DelegateKey::new([9u8; 32], CodeHash::new([3u8; 32]));
+        token_request(
+            &delegate,
+            record,
+            required,
+            7 * 24 * 3600,
+            fake_token_record(),
+            [1; 32],
+        )
+        .map(|r| r.criteria.frequency)
+        .map_err(|e| e.to_string())
     }
 
-    /// Empty sender pool → no tier can be picked.
+    /// Whatever was spent before, a send asks for the tier its recipient
+    /// requires: a spent Min1 does not rule out Min10, and a spent Day1 does
+    /// not make a Min1 recipient cost another Day1.
     #[test]
-    fn pick_spend_tier_empty_pool_returns_none() {
-        assert_eq!(
-            pick_spend_tier(&[], Tier::Min10),
-            None,
-            "empty pool must return None"
-        );
+    fn a_send_asks_for_the_required_tier_whatever_was_spent_before() {
+        for (already_spent, required) in [
+            (vec![], Tier::Min10),
+            (vec![spent(Tier::Min1, 1, 1)], Tier::Min10),
+            (vec![spent(Tier::Day1, 1440, 1)], Tier::Min1),
+            (vec![spent(Tier::Min10, 10, 1)], Tier::Min10),
+        ] {
+            assert_eq!(
+                requested_tier(record_of(&already_spent), required),
+                Ok(required),
+                "spent before: {:?}",
+                already_spent.iter().map(|a| a.tier).collect::<Vec<_>>()
+            );
+        }
     }
 
-    /// Sender has [Day7, Day1]; recipient requires Day1.
-    /// Day1 == required, so it should be picked (tie-break: same tier is fine).
-    #[test]
-    fn pick_spend_tier_exact_match_preferred_over_higher() {
-        let available = vec![Tier::Day7, Tier::Day1];
-        assert_eq!(
-            pick_spend_tier(&available, Tier::Day1),
-            Some(Tier::Day1),
-            "Day1 exact match must be preferred over Day7"
-        );
+    // --- keeping the cached record --------------------------------------
+
+    fn an_identity(seed: u8) -> Identity {
+        let info = freenet_mail_protocol::IdentityInfo {
+            addr: freenet_mail_protocol::Addr([seed; 24]),
+            vk: vec![seed; 8].into(),
+            ek: Vec::new().into(),
+            alias: format!("aft-{seed}"),
+            description: String::new(),
+            confirmed: true,
+            generation: 1,
+        };
+        Identity::from_info(&info, crate::app::UserId::new())
     }
 
-    // --- available_tiers filtering (#160 bug 1) --------------------------
-
-    /// An empty Vec under a Tier key must NOT contribute that tier to the
-    /// available list. The filter `!v.is_empty()` must strip it so that
-    /// `pick_spend_tier` doesn't see a "phantom" tier.
-    #[test]
-    fn available_tiers_filters_empty_buckets() {
-        use std::collections::HashMap;
-        // Build a record with one non-empty bucket and one empty bucket.
-        let mut tokens: HashMap<Tier, Vec<TokenAssignment>> = HashMap::new();
-        tokens.insert(Tier::Day1, vec![]); // empty — must be filtered
-        tokens.insert(Tier::Hour1, vec![]); // also empty
-        let record = TokenAllocationRecord::new(tokens);
-
-        // Reproduce the fix: filter empty vecs before passing to pick_spend_tier.
-        let available: Vec<Tier> = (&record)
-            .into_iter()
-            .filter(|(_, v)| !v.is_empty())
-            .map(|(t, _)| *t)
-            .collect();
-
-        assert!(
-            available.is_empty(),
-            "empty buckets must not appear in the available tier list; got {available:?}"
-        );
-
-        // If we had NOT filtered, Day1 and Hour1 would appear and pick_spend_tier
-        // would return Some(Hour1) for a Min10 requirement — which would be wrong
-        // because the sender has zero tokens at that tier.
-        let unfiltered: Vec<Tier> = (&record).into_iter().map(|(t, _)| *t).collect();
-        // Depending on HashMap iteration order, one or two phantom tiers surface.
-        assert!(
-            !unfiltered.is_empty(),
-            "without filtering the phantom tiers would be visible (pre-fix behaviour)"
-        );
+    fn cache(identity: &Identity, assignments: &[TokenAssignment]) {
+        RECORDS.with(|r| {
+            r.borrow_mut()
+                .insert(identity.clone(), record_of(assignments))
+        });
     }
 
-    // --- format_insufficient_tier_toast (#160 bug 2) ---------------------
-
-    /// When the sender's pool is non-empty but has no tier at or above
-    /// the required level, the error must mention the required tier and
-    /// the Settings → AFT hint so the user knows what to mint.
-    #[test]
-    fn format_insufficient_tier_toast_mentions_required_tier_and_hint() {
-        let msg = format_insufficient_tier_toast(Tier::Min10);
-        assert!(
-            msg.contains("min10"),
-            "expected required tier name in: {msg}"
-        );
-        assert!(
-            msg.contains("Settings → AFT"),
-            "expected settings hint in: {msg}"
-        );
+    /// The hashes cached for `identity` at `tier`, in stored order.
+    fn cached(identity: &Identity, tier: Tier) -> Vec<u8> {
+        RECORDS.with(|r| {
+            r.borrow()[identity]
+                .get_tier(&tier)
+                .unwrap_or_default()
+                .iter()
+                .map(|a| a.assignment_hash[0])
+                .collect()
+        })
     }
 
-    /// Verify the two-case None split: empty pool falls through (returns
-    /// the required tier so the delegate gets a chance to mint fresh
-    /// tokens), whereas non-empty pool with no qualifying tier returns
-    /// an error string that starts with "Insufficient tier".
+    fn delta<T: serde::Serialize>(of: &T) -> StateDelta<'static> {
+        serde_json::to_vec(of).unwrap().into()
+    }
+
+    /// A delta holds only what is new, so it is merged into the cached
+    /// record, each tier staying in slot order; one already held is not
+    /// added twice.
     #[test]
-    fn insufficient_tier_error_is_distinct_from_empty_pool() {
-        // Non-empty pool case — only Min1, recipient requires Min10.
-        let non_empty = vec![Tier::Min1];
-        let result_non_empty = pick_spend_tier(&non_empty, Tier::Min10);
-        assert!(
-            result_non_empty.is_none(),
-            "non-empty pool with no qualifying tier must return None"
+    fn a_delta_is_merged_into_the_cached_record() {
+        let me = an_identity(1);
+        let (a, b, c) = (
+            spent(Tier::Min1, 1, 1),
+            spent(Tier::Min1, 2, 2),
+            spent(Tier::Min1, 3, 3),
         );
+        let day = spent(Tier::Day1, 1440, 4);
+        cache(&me, &[a.clone(), c.clone()]);
+        let news = record_of(&[b.clone(), c, day]);
+        AftRecords::update_record(me.clone(), UpdateData::Delta(delta(&news))).unwrap();
+        assert_eq!(cached(&me, Tier::Min1), [1, 2, 3]);
+        assert_eq!(cached(&me, Tier::Day1), [4]);
+    }
 
-        // Empty pool case — returns None too, but the calling site treats
-        // it differently (falls back to recipient_required_tier).
-        let empty: Vec<Tier> = vec![];
-        let result_empty = pick_spend_tier(&empty, Tier::Min10);
-        assert!(
-            result_empty.is_none(),
-            "empty pool must also return None from pick_spend_tier"
-        );
+    /// The record contract also takes a single assignment as a delta.
+    #[test]
+    fn a_delta_of_one_assignment_is_merged() {
+        let me = an_identity(2);
+        cache(&me, &[spent(Tier::Min1, 2, 2)]);
+        let one = spent(Tier::Min1, 1, 1);
+        AftRecords::update_record(me.clone(), UpdateData::Delta(delta(&one))).unwrap();
+        assert_eq!(cached(&me, Tier::Min1), [1, 2]);
+    }
 
-        // The difference is detected at the call site:
-        // available_tiers.is_empty() distinguishes the two paths.
-        // In the empty case the error is NOT produced; in the non-empty case it IS.
-        let empty_case_produces_error = !empty.is_empty() && result_empty.is_none();
-        let nonempty_case_produces_error = !non_empty.is_empty() && result_non_empty.is_none();
-        assert!(
-            !empty_case_produces_error,
-            "empty pool must NOT produce an insufficient-tier error"
-        );
-        assert!(
-            nonempty_case_produces_error,
-            "non-empty pool with no qualifying tier MUST produce an insufficient-tier error"
-        );
+    /// A state replaces the cached record, and a delta sent with it is added.
+    #[test]
+    fn a_state_with_a_delta_replaces_the_record_and_adds_the_delta() {
+        let me = an_identity(3);
+        cache(&me, &[spent(Tier::Min1, 9, 9)]);
+        let state = record_of(&[spent(Tier::Min1, 1, 1), spent(Tier::Min1, 3, 3)]);
+        let update = UpdateData::StateAndDelta {
+            state: state.serialized().unwrap().into(),
+            delta: delta(&spent(Tier::Min1, 2, 2)),
+        };
+        AftRecords::update_record(me.clone(), update).unwrap();
+        assert_eq!(cached(&me, Tier::Min1), [1, 2, 3]);
+    }
+
+    /// A delta alone is not a record: cached as one, it would hide the
+    /// tokens spent before it, and a send would ask for a slot already used.
+    #[test]
+    fn a_delta_before_the_record_loaded_is_not_cached_as_the_record() {
+        let me = an_identity(4);
+        let news = record_of(&[spent(Tier::Min1, 1, 1)]);
+        AftRecords::update_record(me.clone(), UpdateData::Delta(delta(&news))).unwrap();
+        assert!(!AftRecords::has_record(&me));
+    }
+
+    #[test]
+    fn an_unreadable_delta_leaves_the_cached_record_alone() {
+        let me = an_identity(5);
+        cache(&me, &[spent(Tier::Min1, 1, 1)]);
+        let bad = UpdateData::Delta(b"{}".to_vec().into());
+        assert!(AftRecords::update_record(me.clone(), bad).is_err());
+        assert_eq!(cached(&me, Tier::Min1), [1]);
+    }
+
+    /// The delegate hands out the oldest free slot, which can lie before one
+    /// already held; `assignment_exists` binary-searches by slot.
+    #[test]
+    fn a_confirmed_assignment_is_cached_in_slot_order() {
+        let me = an_identity(6);
+        let early = spent(Tier::Min1, 1, 1);
+        cache(&me, &[spent(Tier::Min1, 2, 2), spent(Tier::Min1, 3, 3)]);
+        AftRecords::note_spent(me.clone(), early.clone());
+        AftRecords::note_spent(me.clone(), early.clone());
+        assert_eq!(cached(&me, Tier::Min1), [1, 2, 3]);
+        assert!(RECORDS.with(|r| r.borrow()[&me].assignment_exists(&early)));
     }
 }
