@@ -131,6 +131,10 @@ ui_migration_tests() {
 ui_notfound_tests() {
     cargo test --manifest-path "$STAGE/Cargo.toml" -p freenet-email-ui --lib notfound_routing
 }
+ui_initial_state_tests() {
+    cargo test --manifest-path "$STAGE/Cargo.toml" -p freenet-email-ui --lib \
+        --no-default-features --features example-data,no-sync a_new_inbox_state
+}
 ui_net_tests() {
     cargo test --manifest-path "$STAGE/Cargo.toml" -p freenet-email-ui --lib v2::net
 }
@@ -1241,6 +1245,10 @@ guard "an unconfirmed identity's arm publishes nothing" "$STAGE/ui/src/api.rs" \
                         ));
                         crate::app::identity_store::spawn_detached(async {});' \
     "tests:the_unconfirmed_arm_has_no_publish_in_it" ui_notfound_tests
+guard "an initial inbox state never overrides the owner's settings" "$STAGE/ui/src/app/identity_store.rs" \
+    '    let at = crate::inbox::initial_state_time(chrono::Utc::now());' \
+    '    let at = chrono::Utc::now();' \
+    "tests:a_new_inbox_state_carries_the_owner_ek_and_verifies_256" ui_initial_state_tests
 guard "inbox v2 UI: an inbox is known only once the node took its GET" "$STAGE/ui/src/v2/net.rs" \
     '        if let Err(e) = client.send(request.into()).await {' \
     '        KNOWN.with(|k| k.borrow_mut().insert(turn.key.0));

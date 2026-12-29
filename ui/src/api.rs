@@ -401,6 +401,38 @@ mod notfound_routing {
         }
     }
 
+    /// A panic in the node loop kills the page until it is reloaded, so
+    /// nothing the node may answer is `unreachable!`.
+    #[test]
+    fn the_node_loop_has_no_placeholder_panics() {
+        let source = include_str!("api.rs");
+        // The last one: the first is this test's own text.
+        let body = &source[source.rfind("pub(crate) async fn node_comms(").unwrap()..];
+        let body = &body[..body.find("async fn node_response_error_handling(").unwrap()];
+        let code: String = body
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or(""))
+            .collect();
+        assert!(code.contains("async fn handle_response("));
+        for forbidden in ["unreachable!", "todo!", "unimplemented!"] {
+            assert!(!code.contains(forbidden), "node_comms has `{forbidden}`");
+        }
+    }
+
+    /// Every PUT to an identity's current key is acked alike, and a
+    /// self-heal's ack must not clear the migration's marker.
+    #[test]
+    fn a_self_heal_ack_does_not_clear_the_migration_marker() {
+        let source = include_str!("api.rs");
+        let arm = &source[source
+            .rfind("let was_self_heal = self_heal_acked(")
+            .unwrap()..];
+        let at = |what: &str| arm.find(what).unwrap_or_else(|| panic!("no `{what}`"));
+        let returns = at("if was_self_heal {\n                    return;");
+        assert!(returns < at("AWAITING_MIGRATION_ACK"));
+        assert!(returns < at("migration_landed("));
+    }
+
     #[test]
     fn unattributed_when_no_table_owns_it() {
         // The case that previously fell through to "message not handled".
@@ -1131,7 +1163,8 @@ mod inbox_management {
                 .into());
         }
         let (last_update, signature) =
-            crate::inbox::sign_authority(identity.addr, &parsed.settings).await?;
+            crate::inbox::sign_authority(identity.addr, &parsed.settings, chrono::Utc::now())
+                .await?;
         let rebuilt = freenet_mail_wire_v1::inbox::Inbox::with_signature(
             parsed.settings,
             parsed.messages,
@@ -1211,19 +1244,11 @@ mod inbox_management {
         state: Vec<u8>,
     ) -> Result<ContractKey, DynError> {
         let vk = identity.ml_dsa_vk();
-        let identity_key = vk.encode().to_vec();
         let params: Parameters = InboxParams {
             pub_key: crate::inbox::inbox_params_pub_key_bytes(&vk),
         }
         .try_into()?;
-        let contract_key =
-            contract_api::create_contract(client, INBOX_CODE, state, &params).await?;
-        super::identity_management::PENDING_CONFIRMATION.with(|pend| {
-            let pend = &mut *pend.borrow_mut();
-            let pend = pend.entry(identity_key).or_default();
-            pend.inbox_key = Some(contract_key);
-        });
-        Ok(contract_key)
+        contract_api::create_contract(client, INBOX_CODE, state, &params).await
     }
 
     #[cfg(test)]
@@ -1308,21 +1333,14 @@ mod token_record_management {
         identity: &crate::app::Identity,
     ) -> Result<ContractKey, DynError> {
         let vk = identity.ml_dsa_vk();
-        let identity_key = vk.encode().to_vec();
         let params: Parameters = TokenDelegateParameters::new(&vk).try_into()?;
-        let contract_key = contract_api::create_contract(
+        contract_api::create_contract(
             client,
             TOKEN_RECORD_CODE,
             TokenAllocationRecord::default().serialized()?,
             &params,
         )
-        .await?;
-        super::identity_management::PENDING_CONFIRMATION.with(|pend| {
-            let pend = &mut *pend.borrow_mut();
-            let pend = pend.entry(identity_key).or_default();
-            pend.aft_rec = Some(contract_key);
-        });
-        Ok(contract_key)
+        .await
     }
 
     /// PUT the migrated AFT token-allocation-record state under the
@@ -1620,6 +1638,18 @@ mod identity_management {
         pub aft_gen: Option<DelegateKey>,
     }
 
+    /// Note what was PUT for an identity being created. Only creation calls
+    /// this: a self-heal PUT is not a creation, and its entry would stay.
+    pub(super) fn note_put(identity: &Identity, note: impl FnOnce(&mut NewIdentity)) {
+        PENDING_CONFIRMATION.with(|pend| {
+            note(
+                pend.borrow_mut()
+                    .entry(identity.ml_dsa_vk_bytes())
+                    .or_default(),
+            )
+        });
+    }
+
     impl NewIdentity {
         pub fn created(&self) -> bool {
             self.created_inbox
@@ -1838,13 +1868,15 @@ fn await_self_heal_ack(
 }
 
 /// If `id` is a #288 self-heal PUT, report that the node now holds it.
+/// Returns whether it was one.
 #[cfg(feature = "use-node")]
-fn self_heal_acked(id: &freenet_stdlib::prelude::ContractInstanceId) {
+fn self_heal_acked(id: &freenet_stdlib::prelude::ContractInstanceId) -> bool {
     let acked = SELF_HEAL_PUTS.with(|p| {
         let mut p = p.borrow_mut();
         let pos = p.iter().position(|(k, ..)| k == id)?;
         Some(p.remove(pos))
     });
+    let was_self_heal = acked.is_some();
     if let Some((_, what, alias, default_record_of)) = acked {
         // What was PUT is the default record and nothing GETs it again this
         // session, yet a send needs it to assign a token.
@@ -1854,6 +1886,16 @@ fn self_heal_acked(id: &freenet_stdlib::prelude::ContractInstanceId) {
         crate::log::info(format!(
             "own {what} re-published (key={id}, alias=`{alias}`) — self-heal stored (#288)"
         ));
+    }
+    was_self_heal
+}
+
+/// Fail the sends queued on a token-generator delegate that will not get
+/// their token (#85). Its answer names no send, so all of them.
+#[cfg(feature = "use-node")]
+fn fail_sends_awaiting_token(delegate: &freenet_stdlib::prelude::DelegateKey) {
+    for (inbox_key, _hash) in crate::aft::AftRecords::drain_pending_for_delegate(delegate) {
+        crate::inbox::fail_pending_sent_for_inbox(inbox_key);
     }
 }
 
@@ -2194,6 +2236,9 @@ pub(crate) async fn node_comms(
                         .await
                     {
                         Ok(key) => {
+                            identity_management::note_put(&identity, |new| {
+                                new.inbox_key = Some(key);
+                            });
                             inbox_management::CREATED_INBOX.with(|k| {
                                 crate::log::debug!("waiting inbox contract for {alias}");
                                 k.borrow_mut().push((alias, key));
@@ -2209,6 +2254,9 @@ pub(crate) async fn node_comms(
                     crate::log::debug!("creating AFT record contract for {alias}");
                     match token_record_management::create_contract(&mut client, &identity).await {
                         Ok(key) => {
+                            identity_management::note_put(&identity, |new| {
+                                new.aft_rec = Some(key);
+                            });
                             token_record_management::CREATED_AFT_RECORD.with(|k| {
                                 crate::log::debug!("waiting AFT record contract for {alias}");
                                 k.borrow_mut().push((alias, key));
@@ -2856,7 +2904,11 @@ pub(crate) async fn node_comms(
                                 }
                             }
                             RequestError::Disconnect => {
-                                todo!("lost connection to node, should retry connecting")
+                                crate::log::error("the node closed this connection", None);
+                                crate::toast::push_toast(
+                                    "Lost the connection to your Freenet node. Reload the page to reconnect.",
+                                    crate::toast::ToastLevel::Error,
+                                );
                             }
                             _ => {}
                         }
@@ -3282,7 +3334,13 @@ pub(crate) async fn node_comms(
                                     ),
                                 }
                             }
-                            _ => unreachable!(),
+                            // The node sends only states and deltas today.
+                            other => crate::log::error(
+                                format!(
+                                    "UpdateNotification: unexpected update for own inbox {key}: {other:?}"
+                                ),
+                                None,
+                            ),
                         }
                     }
                     _ => {
@@ -3474,7 +3532,7 @@ pub(crate) async fn node_comms(
                 }
             }
             HostResponse::ContractResponse(ContractResponse::PutResponse { key: contract_key }) => {
-                self_heal_acked(contract_key.id());
+                let was_self_heal = self_heal_acked(contract_key.id());
                 let found = inbox_management::CREATED_INBOX.with(|keys| {
                     let pos = keys.borrow().iter().position(|(_, k)| k == &contract_key);
                     if let Some(pos) = pos {
@@ -3544,6 +3602,12 @@ pub(crate) async fn node_comms(
                     return;
                 }
 
+                // Both PUTs go to the same key. The answer to a self-heal's must
+                // not clear the migration's marker.
+                if was_self_heal {
+                    return;
+                }
+
                 // #260: a migration re-PUT's ACK has landed. Only now is it
                 // safe to clear the persistent pending-migration marker — the
                 // new state is durably on the network. Until this point the
@@ -3564,6 +3628,11 @@ pub(crate) async fn node_comms(
                             false,
                         );
                     }
+                    // The page may hold the empty inbox of a self-heal that ran
+                    // before the old one arrived, or nothing: load the merged one.
+                    if let Err(e) = InboxModel::get_state(&mut client, contract_key).await {
+                        crate::log::error(format!("loading the migrated inbox failed: {e}"), None);
+                    }
                     return;
                 }
 
@@ -3576,6 +3645,13 @@ pub(crate) async fn node_comms(
                             id.addr,
                             alias.to_string(),
                             true,
+                        );
+                    }
+                    // As for the inbox: the page may hold the default record.
+                    if let Err(e) = AftRecords::get_state(&mut client, contract_key).await {
+                        crate::log::error(
+                            format!("loading the migrated AFT record failed: {e}"),
+                            None,
                         );
                     }
                 }
@@ -3705,7 +3781,19 @@ pub(crate) async fn node_comms(
                                             token_rec_to_id.insert(token_contract_key, identity);
                                         }
                                         _ => {
-                                            unreachable!("tried to get wrong contract key: {key}")
+                                            // The identity was deleted while
+                                            // its token was being made.
+                                            crate::log::error(
+                                                format!(
+                                                    "token allocated for a record this page does not hold ({token_contract_key}, delegate {key})"
+                                                ),
+                                                Some(TryNodeAction::SendMessage),
+                                            );
+                                            crate::toast::push_toast(
+                                                "Message not sent: the identity it was sent from is no longer loaded.",
+                                                crate::toast::ToastLevel::Error,
+                                            );
+                                            fail_sends_awaiting_token(&key);
                                         }
                                     }
                                 }
@@ -3729,10 +3817,7 @@ pub(crate) async fn node_comms(
                                         crate::aft::format_failure_toast(&reason, None),
                                         crate::toast::ToastLevel::Error,
                                     );
-                                    let drained = AftRecords::drain_pending_for_delegate(&key);
-                                    for (inbox_key, _hash) in drained {
-                                        crate::inbox::fail_pending_sent_for_inbox(inbox_key);
-                                    }
+                                    fail_sends_awaiting_token(&key);
                                 }
                                 TokenDelegateMessage::RequestNewToken(_) => {
                                     // Delegate echoes the original request back to itself
@@ -3831,7 +3916,6 @@ pub(crate) async fn node_comms(
                             "own inbox not found on the network (key={key}, alias=`{}`) — re-PUTting to self-heal (#288)",
                             identity.alias()
                         ));
-                        await_self_heal_ack(instance_id, "inbox", Rc::from(identity.alias()), None);
                         let mut client = client.clone();
                         crate::app::identity_store::spawn_detached(async move {
                             let put = async {
@@ -3844,14 +3928,20 @@ pub(crate) async fn node_comms(
                                 inbox_management::create_contract(&mut client, &identity, state)
                                     .await
                             };
-                            if let Err(e) = put.await {
-                                crate::log::error(
+                            match put.await {
+                                Ok(_) => await_self_heal_ack(
+                                    instance_id,
+                                    "inbox",
+                                    Rc::from(identity.alias()),
+                                    None,
+                                ),
+                                Err(e) => crate::log::error(
                                     format!(
                                         "own-inbox re-PUT failed for `{}`: {e} (#288)",
                                         identity.alias()
                                     ),
                                     None,
-                                );
+                                ),
                             }
                         });
                     }
@@ -3863,23 +3953,21 @@ pub(crate) async fn node_comms(
                             "own AFT record not found on the network (key={key}, alias=`{}`) — re-PUTting to self-heal (#288)",
                             identity.alias()
                         ));
-                        await_self_heal_ack(
-                            instance_id,
-                            "AFT record",
-                            Rc::from(identity.alias()),
-                            Some(identity.clone()),
-                        );
-                        if let Err(e) =
-                            token_record_management::create_contract(&mut client.clone(), &identity)
-                                .await
+                        match token_record_management::create_contract(&mut client, &identity).await
                         {
-                            crate::log::error(
+                            Ok(_) => await_self_heal_ack(
+                                instance_id,
+                                "AFT record",
+                                Rc::from(identity.alias()),
+                                Some(identity.clone()),
+                            ),
+                            Err(e) => crate::log::error(
                                 format!(
                                     "own-AFT-record re-PUT failed for `{}`: {e} (#288)",
                                     identity.alias()
                                 ),
                                 None,
-                            );
+                            ),
                         }
                     }
                     NotFoundRoute::OwnUnconfirmed => {

@@ -937,14 +937,26 @@ async fn finish_sending_bypass(
     Ok(())
 }
 
-/// Have the mail delegate sign a v1 inbox authority payload for `addr` with
-/// a fresh `last_update`, returned with the signature. The timestamp is
-/// truncated to the microseconds the payload carries.
+/// When the page's initial inbox state says it was last updated. The inbox
+/// contract keeps the settings with the newer time, and an initial state is
+/// also PUT where an inbox may exist that this node has not found: by the
+/// #288 self-heal, perhaps with a contract migration under way, and by a
+/// restore. So it is dated just after the epoch, before any settings an owner
+/// ever signed, and always loses to them. A microsecond per second, so that
+/// of two initial states the later one still wins.
+pub(crate) fn initial_state_time(now: DateTime<Utc>) -> DateTime<Utc> {
+    DateTime::from_timestamp_micros(now.timestamp()).unwrap_or_default()
+}
+
+/// Have the mail delegate sign a v1 inbox authority payload for `addr`, last
+/// updated `at`. Returns that time, truncated to the microseconds the payload
+/// carries, with the signature.
 pub(crate) async fn sign_authority(
     addr: freenet_mail_protocol::Addr,
     settings: &StoredSettings,
+    at: DateTime<Utc>,
 ) -> Result<(DateTime<Utc>, Box<[u8]>), DynError> {
-    let micros = Utc::now().timestamp_micros();
+    let micros = at.timestamp_micros();
     let last_update = DateTime::from_timestamp_micros(micros).ok_or("clock out of range")?;
     let signature =
         crate::mail_delegate::ops::sign_v1_authority(addr, serde_json::to_vec(settings)?, micros)
@@ -1565,7 +1577,8 @@ impl InboxModel {
         let key = self.key;
         async move {
             let settings = settings?;
-            let (last_update, inbox_signature) = sign_authority(addr, &settings).await?;
+            let (last_update, inbox_signature) =
+                sign_authority(addr, &settings, Utc::now()).await?;
             let delta = UpdateInbox::ModifySettings {
                 inbox_signature,
                 settings,
@@ -2246,6 +2259,8 @@ mod tests {
         .unwrap();
         let decoded: StoredInbox = serde_json::from_slice(&state).unwrap();
         assert_eq!(decoded.owner_ek_bytes, me.ek.to_vec(), "#256");
+        // Any settings the owner signed win over it in the contract's merge.
+        assert!(decoded.last_update < DateTime::from_timestamp(86_400, 0).unwrap());
         let raw: serde_json::Value = serde_json::from_slice(&state).unwrap();
         let sig: Vec<u8> = serde_json::from_value(raw["inbox_signature"].clone()).unwrap();
         let payload = freenet_mail_wire_v1::inbox::sign_payload(
@@ -2255,6 +2270,18 @@ mod tests {
         );
         let sig = ml_dsa::Signature::<MlDsa65>::try_from(sig.as_slice()).unwrap();
         assert!(identity.ml_dsa_vk().verify(&payload, &sig).is_ok());
+    }
+
+    /// The initial state loses to every state an owner signed, and the later
+    /// of two initial states wins, so replicas agree.
+    #[test]
+    fn an_initial_state_is_older_than_any_signed_settings() {
+        let at = |secs| DateTime::from_timestamp(secs, 0).unwrap();
+        let (now, later) = (at(1_800_000_000), at(1_800_000_001));
+        assert!(initial_state_time(now) < at(1_700_000_000));
+        assert!(initial_state_time(now) < initial_state_time(later));
+        // Even centuries on it stays in 1970.
+        assert!(initial_state_time(at(20_000_000_000)) < at(86_400));
     }
 
     /// `update_verified_bypass_prepare` with a single verified VK must flip
