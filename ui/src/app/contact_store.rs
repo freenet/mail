@@ -522,43 +522,45 @@ fn queue_save(contact: Contact) -> bool {
     )
 }
 
-/// Run the writes queued for `vk`, in order, until none is left.
 fn start_writer(vk: Vec<u8>) {
-    let _task = dioxus::core::spawn_forever(async move {
-        loop {
-            // Take what to do without holding the borrow across an await.
-            let op = WRITES.with(|w| {
-                w.borrow().front(&vk).map(|op| match op {
-                    Write::Save { contact, name } => Write::Save {
-                        contact: contact.clone(),
-                        name: name.clone(),
-                    },
-                    Write::Remove { alias } => Write::Remove {
-                        alias: alias.clone(),
-                    },
-                })
-            });
-            match op {
-                Some(Write::Save { contact, name }) => {
-                    if let Err(e) = save_as(&contact, name).await {
-                        report(
-                            &format!("Couldn't save contact {}", contact.local_alias),
-                            &e,
-                        );
-                    }
+    let _task = dioxus::core::spawn_forever(run_writes(vk));
+}
+
+/// Run the writes queued for `vk`, in order, until none is left.
+async fn run_writes(vk: Vec<u8>) {
+    loop {
+        // Take what to do without holding the borrow across an await.
+        let op = WRITES.with(|w| {
+            w.borrow().front(&vk).map(|op| match op {
+                Write::Save { contact, name } => Write::Save {
+                    contact: contact.clone(),
+                    name: name.clone(),
+                },
+                Write::Remove { alias } => Write::Remove {
+                    alias: alias.clone(),
+                },
+            })
+        });
+        match op {
+            Some(Write::Save { contact, name }) => {
+                if let Err(e) = save_as(&contact, name).await {
+                    report(
+                        &format!("Couldn't save contact {}", contact.local_alias),
+                        &e,
+                    );
                 }
-                Some(Write::Remove { alias }) => {
-                    if let Err(e) = remove(&vk).await {
-                        report(&format!("Couldn't remove contact {alias}"), &e);
-                    }
+            }
+            Some(Write::Remove { alias }) => {
+                if let Err(e) = remove(&vk).await {
+                    report(&format!("Couldn't remove contact {alias}"), &e);
                 }
-                None => return,
             }
-            if WRITES.with(|w| w.borrow_mut().finish_and_next(&vk).is_none()) {
-                return;
-            }
+            None => return,
         }
-    });
+        if WRITES.with(|w| w.borrow_mut().finish_and_next(&vk).is_none()) {
+            return;
+        }
+    }
 }
 
 /// Persist `contact` in the background, after any earlier write for the
@@ -1008,6 +1010,7 @@ mod tests {
     }
 
     /// Load `contacts` into an empty address book, as opening the page does.
+    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
     fn load_afresh(contacts: Vec<Contact>) -> Vec<Contact> {
         address_book::clear_for_test();
         add_loaded(contacts).contacts
@@ -1063,22 +1066,21 @@ mod tests {
     /// The name to store is settled when the save is queued: deleting the
     /// other "bob" ends the clash, and with it the record of what the label
     /// stood for, possibly before the write starts.
+    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
     #[test]
     fn a_queued_save_keeps_the_given_name_when_the_clash_ends_first() {
+        use futures::executor::block_on;
         WRITES.with(|w| *w.borrow_mut() = KeyQueue::new());
         let shown = load_afresh(vec![named(0x93, "bob"), named(0x94, "bob")]);
         let vk = shown[0].ml_dsa_vk_bytes.clone();
         queue_save(shown[0].clone());
         address_book::remove_contact(&shown[1].local_alias);
         assert!(address_book::lookup("bob").is_some());
-        WRITES.with(|w| {
-            let w = w.borrow();
-            let Some(Write::Save { name, .. }) = w.front(&vk) else {
-                panic!("a queued save")
-            };
-            assert_eq!(&**name, "bob");
-        });
-        WRITES.with(|w| *w.borrow_mut() = KeyQueue::new());
+        block_on(run_writes(vk.clone()));
+        let stored = block_on(load_all()).unwrap();
+        let saved = stored.iter().find(|c| c.ml_dsa_vk_bytes == vk).unwrap();
+        assert_eq!(&*saved.local_alias, "bob");
+        block_on(remove(&vk)).unwrap();
         address_book::clear_for_test();
     }
 

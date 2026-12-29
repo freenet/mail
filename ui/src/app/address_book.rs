@@ -265,7 +265,8 @@ thread_local! {
     static RELABELLED: RefCell<HashMap<String, Rc<str>>> = RefCell::new(HashMap::new());
 
     /// The signing keys of contacts removed on this page. A load can read a
-    /// contact before its removal is stored, and must not bring it back.
+    /// contact before its removal is stored, and must not bring it back. Also
+    /// those a load refused ([`note_refused`]), so that the user is told once.
     static REMOVED: RefCell<std::collections::HashSet<Vec<u8>>> =
         RefCell::new(std::collections::HashSet::new());
 }
@@ -302,9 +303,9 @@ pub fn relabelled_from(alias: &str) -> Vec<String> {
     labels
 }
 
-/// Whether typing `alias` is ambiguous: it resolves to a recipient, but a
-/// contact that used to answer to it was moved to a clash label, so what
-/// the user means by it is not certain.
+/// Whether typing `alias` is ambiguous: a contact that used to answer to it
+/// was moved to a clash label, so what the user means by it is not certain,
+/// even if an entry has that name now.
 pub fn is_ambiguous_name(alias: &str) -> bool {
     !relabelled_from(alias).is_empty()
 }
@@ -460,7 +461,7 @@ pub fn resolve_for_send(
                 _ => refuse_conflicting(recorded),
             }
         }
-        None if ambiguous => Err(format!(
+        None if ambiguous || (named.is_none() && is_ambiguous_name(typed)) => Err(format!(
             "\"{typed}\" is ambiguous: a contact that used that name is now shown as {}. Retype or pick the recipient you mean.",
             relabelled_from(typed).join(", ")
         )),
@@ -609,9 +610,13 @@ fn relabel_contact(ab: &mut HashMap<String, Entry>, alias: &str) -> bool {
         return false;
     };
     let mut c = c.clone();
+    // `alias` may itself be a clash label, which an identity now takes.
+    let given = given_name(alias);
+    RELABELLED.with(|r| r.borrow_mut().remove(alias));
+    c.local_alias = given.clone();
     // Never onto an entry that already holds the clash label.
     c.local_alias = free_label(ab, super::contact_store::clash_label(&c));
-    note_relabelled(&c.local_alias, alias);
+    note_relabelled(&c.local_alias, &given);
     ab.remove(alias);
     ab.insert(c.local_alias.to_string(), Entry::Contact(c));
     true
@@ -1854,6 +1859,43 @@ mod tests {
 
         remove_contact(&label);
         assert!(mark_verified(&opened).is_none());
+        reset_address_book();
+    }
+
+    /// An identity can be given the very name of a contact's clash label. The
+    /// contact moves to another label and keeps the name the user gave it.
+    #[test]
+    fn a_contact_moved_off_its_label_keeps_its_given_name() {
+        reset_address_book();
+        let bob = make_contact("bob", 5, 6);
+        insert_contact(bob.clone()).unwrap();
+        register_identity(&own_identity("bob"));
+        let label = crate::app::contact_store::clash_label(&bob);
+        register_identity(&own_identity(&label));
+        assert_eq!(entry_is_own(&label), Some(true));
+        let shown = contact_by_vk(&bob.ml_dsa_vk_bytes).unwrap().local_alias;
+        assert_ne!(shown, label);
+        assert_eq!(&*given_name(&shown), "bob");
+        assert_eq!(relabelled_from("bob"), [shown.to_string()]);
+        assert!(!is_ambiguous_name(&label), "it is the identity's name now");
+        reset_address_book();
+    }
+
+    /// A name that contacts share is refused as ambiguous, naming them; it is
+    /// not said to be missing from the address book.
+    #[test]
+    fn a_shared_name_is_refused_as_ambiguous() {
+        reset_address_book();
+        let two = vec![make_contact("bob", 1, 2), make_contact("bob", 3, 4)];
+        let (two, _) = crate::app::contact_store::disambiguate(two, |_| false);
+        for c in &two {
+            load_contact(c.clone()).unwrap();
+        }
+        let refusal = resolve_for_send("bob", None, false).unwrap_err();
+        assert!(refusal.contains("ambiguous"), "{refusal}");
+        for c in &two {
+            assert!(refusal.contains(&*c.local_alias), "{refusal}");
+        }
         reset_address_book();
     }
 

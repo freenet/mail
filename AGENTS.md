@@ -833,7 +833,7 @@ contact's `inbox_wasm_hash` (fallback to `INBOX_CODE_HASH`) — using
 for cross-version contacts. Currently:
 `ui/src/app/address_book.rs::is_contact_inbox_key`,
 `::lookup_by_bs58`, and the prime GETs in `ui/src/api.rs`
-(`prime_loaded_contact` and the `NodeAction::CreateContact` handler). `inbox_key_for` is still correct
+(`prime_contact_inbox` and the `NodeAction::CreateContact` handler). `inbox_key_for` is still correct
 for OWN-identity derivations (own inbox is at the sender's embedded
 hash by construction).
 
