@@ -408,7 +408,7 @@ impl AftRecords {
         };
         // Optimistically append the freshly-minted assignment to the local
         // RECORDS cache so subsequent local reads (e.g. UI counters of
-        // remaining tokens, dev-mode introspection) reflect the post-burn
+        // used tokens, dev-mode introspection) reflect the post-burn
         // state without having to wait for the AFT contract update to
         // round-trip back through SubscribeResponse. Cross-node delivery
         // does not depend on this cache anymore — runtime PR #4007 lets
@@ -678,7 +678,7 @@ impl AftRecords {
                 merge_assignments(record, new);
             } else {
                 // Cached as the record, a delta would hide the tokens spent
-                // before it. The GET that loads the record brings these too.
+                // before it. Loading the record normally brings these too.
                 crate::log::debug!(
                     "aft delta for `{}` before its record loaded",
                     identity.alias()
@@ -775,11 +775,9 @@ pub(crate) fn tier_label(tier: Tier) -> &'static str {
 pub(crate) fn format_failure_toast(reason: &FailureReason, recipient: Option<&str>) -> String {
     let recipient = recipient.unwrap_or("the recipient");
     match reason {
-        FailureReason::UserPermissionDenied => {
-            "Can't send: the token delegate refused to mint a token. \
-             Check Settings → AFT to approve token allocation."
-                .to_string()
-        }
+        FailureReason::UserPermissionDenied => "Can't send: the request for a token was declined. \
+             Send again and approve it when asked."
+            .to_string(),
         FailureReason::NoFreeSlot { criteria, .. } => {
             let label = tier_label(criteria.frequency);
             format!(
@@ -1016,12 +1014,8 @@ mod tests {
     fn format_failure_toast_user_permission_denied() {
         let msg = format_failure_toast(&FailureReason::UserPermissionDenied, None);
         assert!(
-            msg.contains("refused to mint"),
-            "expected 'refused to mint' in: {msg}"
-        );
-        assert!(
-            msg.contains("Settings → AFT"),
-            "expected settings hint in: {msg}"
+            msg.contains("was declined") && msg.contains("approve it when asked"),
+            "expected the reason and what to do in: {msg}"
         );
     }
 
@@ -1046,6 +1040,7 @@ mod tests {
             "expected human tier label in: {msg}"
         );
         assert!(msg.contains("alice"), "expected recipient in: {msg}");
+        assert!(!msg.contains("mint"), "Settings mints nothing: {msg}");
         assert!(
             msg.contains("Settings → AFT"),
             "expected settings hint in: {msg}"
@@ -1060,6 +1055,7 @@ mod tests {
             "expected human tier label in: {msg}"
         );
         assert!(msg.contains("Settings → AFT"), "expected hint in: {msg}");
+        assert!(!msg.contains("mint"), "Settings mints nothing: {msg}");
     }
 
     #[test]
@@ -1160,7 +1156,7 @@ mod tests {
         TokenAllocationRecord::new(tiers)
     }
 
-    fn requested_tier(record: TokenAllocationRecord, required: Tier) -> Result<Tier, String> {
+    fn request(record: TokenAllocationRecord, required: Tier) -> RequestNewToken {
         let delegate = DelegateKey::new([9u8; 32], CodeHash::new([3u8; 32]));
         token_request(
             &delegate,
@@ -1170,8 +1166,7 @@ mod tests {
             fake_token_record(),
             [1; 32],
         )
-        .map(|r| r.criteria.frequency)
-        .map_err(|e| e.to_string())
+        .unwrap()
     }
 
     /// Whatever was spent before, a send asks for the tier its recipient
@@ -1185,11 +1180,17 @@ mod tests {
             (vec![spent(Tier::Day1, 1440, 1)], Tier::Min1),
             (vec![spent(Tier::Min10, 10, 1)], Tier::Min10),
         ] {
+            let ledger = record_of(&already_spent);
+            let asked = request(ledger.clone(), required);
+            let spent_tiers: Vec<_> = already_spent.iter().map(|a| a.tier).collect();
             assert_eq!(
-                requested_tier(record_of(&already_spent), required),
-                Ok(required),
-                "spent before: {:?}",
-                already_spent.iter().map(|a| a.tier).collect::<Vec<_>>()
+                asked.criteria.frequency, required,
+                "spent before: {spent_tiers:?}"
+            );
+            // The generator finds a free slot from the ledger alone.
+            assert!(
+                asked.records.serialized().unwrap() == ledger.serialized().unwrap(),
+                "spent before: {spent_tiers:?}"
             );
         }
     }
@@ -1305,5 +1306,38 @@ mod tests {
         AftRecords::note_spent(me.clone(), early.clone());
         assert_eq!(cached(&me, Tier::Min1), [1, 2, 3]);
         assert!(RECORDS.with(|r| r.borrow()[&me].assignment_exists(&early)));
+    }
+
+    /// The record contract's ack puts the assignment in the cached record,
+    /// which goes out with the inbox update as proof of the token.
+    #[cfg(not(feature = "use-node"))]
+    #[test]
+    fn confirming_an_allocation_caches_it() {
+        let me = an_identity(7);
+        let new = spent(Tier::Min1, 1, 1);
+        cache(&me, &[spent(Tier::Min1, 2, 2)]);
+        let record_id = ContractInstanceId::new([77; 32]);
+        let inbox = ContractKey::from_id_and_code(
+            ContractInstanceId::new([78; 32]),
+            CodeHash::new([5; 32]),
+        );
+        PENDING_CONFIRMED_ASSIGNMENTS.with(|p| {
+            p.borrow_mut().insert(
+                record_id,
+                vec![PendingAssignmentRegister {
+                    start: Utc::now(),
+                    record: new.clone(),
+                    inbox,
+                }],
+            )
+        });
+        futures::executor::block_on(AftRecords::confirm_allocation(
+            &mut WebApiRequestClient,
+            record_id,
+            record_of(&[new]).summarize(),
+            Some(me.clone()),
+        ))
+        .unwrap();
+        assert_eq!(cached(&me, Tier::Min1), [1, 2]);
     }
 }

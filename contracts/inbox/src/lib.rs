@@ -353,8 +353,8 @@ fn verify_token_policy(
     // strict equality. `Tier: Ord` is defined by slot duration (shorter
     // periods sort lower; `Min1 < Day365`), so `minimum_tier` is a floor —
     // a sender minting at a stronger (longer-period) tier still satisfies
-    // it. Strict equality contradicted sender-side `pick_spend_tier` in
-    // `ui/src/aft.rs`, and made any `ModifySettings` that lowered the tier
+    // it. Strict equality refused those stronger tokens,
+    // and made any `ModifySettings` that lowered the tier
     // reject the inbox's existing higher-tier messages on reverification
     // ("invalid outcome state" on the contract host).
     if assignment.tier < settings.minimum_tier {
