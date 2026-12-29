@@ -764,6 +764,16 @@ that could not be read are unknown, never absent: nothing is planned
 and nothing is written back (writing defaults would wipe a pending
 marker).
 
+While a migration is under way the current key is not found, and the #288
+self-heal PUTs an empty inbox there. `initial_inbox_state` dates it just after
+the epoch (`inbox::initial_state_time`), so its settings lose to the migrated
+ones in whichever order the two arrive. Never sign an initial state with the
+current time. The date does not help the messages: the contract checks incoming
+messages against the settings it already holds, so an empty inbox stored first
+makes it refuse a migrated state with a message only the owner's settings allow
+(a verified sender without a token, or a tier below the default). The migration
+marker then stays set.
+
 **AFT contract migration (#251 improvement 3)**: same shape applied
 to the AFT token-allocation-record contract. `MigrationMarkers` carries
 `aft_record_wasm_hash` + `pending_aft_migration_from`;

@@ -1053,7 +1053,9 @@ pub(crate) async fn initial_inbox_state(
         private: Default::default(),
         ..InboxSettings::default()
     };
-    let (last_update, signature) = crate::inbox::sign_authority(identity.addr, &settings).await?;
+    let at = crate::inbox::initial_state_time(chrono::Utc::now());
+    let (last_update, signature) =
+        crate::inbox::sign_authority(identity.addr, &settings, at).await?;
     let inbox = Inbox::with_signature(
         settings,
         Vec::new(),
