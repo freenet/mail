@@ -232,6 +232,9 @@ fn add_loaded(contacts: Vec<Contact>) -> Added {
         .filter(|c| !address_book::shows(c) && !address_book::was_removed(&c.ml_dsa_vk_bytes))
         .partition(|c| address_book::is_own_signing_key(&c.ml_dsa_vk_bytes));
     added.rejected = own.len();
+    for contact in &own {
+        address_book::note_refused(&contact.ml_dsa_vk_bytes);
+    }
     // A contact already shown under one of the names gives it up too, or mail
     // to that name would go to whichever contact came first.
     for contact in &new {
@@ -280,10 +283,26 @@ pub(crate) async fn load_all() -> Result<Vec<Contact>, CallError> {
 /// tab removing it, or this page's own remove of a contact it is re-adding).
 /// That is why this does not use `put_item_merged`, whose "existed, then
 /// gone" rule is right for drafts and wrong here.
+///
+/// The name stored is the one the user gave ([`address_book::given_name`]),
+/// not the clash label the contact may be shown under.
+///
+/// [`address_book::given_name`]: super::address_book::given_name
 pub(crate) async fn save(contact: &Contact) -> Result<(), CallError> {
+    save_as(
+        contact,
+        super::address_book::given_name(&contact.local_alias),
+    )
+    .await
+}
+
+async fn save_as(contact: &Contact, name: std::rc::Rc<str>) -> Result<(), CallError> {
     let item = item_for(&contact.ml_dsa_vk_bytes);
     store_replacing(
-        encode(contact),
+        encode(&Contact {
+            local_alias: name,
+            ..contact.clone()
+        }),
         || ops::get_item(item.clone()),
         |body, generation| ops::put_item(item.clone(), body, generation),
     )
@@ -429,8 +448,15 @@ pub(crate) fn disambiguate(
 
 /// A contact write waiting its turn.
 enum Write {
-    Save(Contact),
-    Remove { alias: String },
+    Save {
+        contact: Contact,
+        /// The name to store, settled when the save is queued: the clash that
+        /// gave the contact its label may be over when the write starts.
+        name: std::rc::Rc<str>,
+    },
+    Remove {
+        alias: String,
+    },
 }
 
 /// Writes for one contact, run strictly in the order the user made them.
@@ -487,25 +513,34 @@ fn queue_write(vk: &[u8], write: Write) -> bool {
     WRITES.with(|w| w.borrow_mut().push(vk.to_vec(), write))
 }
 
-fn enqueue(vk: Vec<u8>, write: Write) {
-    let start = queue_write(&vk, write);
-    if !start {
-        return;
-    }
+/// Queue a save of `contact` (see [`queue_write`]).
+fn queue_save(contact: Contact) -> bool {
+    let name = super::address_book::given_name(&contact.local_alias);
+    queue_write(
+        &contact.ml_dsa_vk_bytes.clone(),
+        Write::Save { contact, name },
+    )
+}
+
+/// Run the writes queued for `vk`, in order, until none is left.
+fn start_writer(vk: Vec<u8>) {
     let _task = dioxus::core::spawn_forever(async move {
         loop {
             // Take what to do without holding the borrow across an await.
             let op = WRITES.with(|w| {
                 w.borrow().front(&vk).map(|op| match op {
-                    Write::Save(contact) => Write::Save(contact.clone()),
+                    Write::Save { contact, name } => Write::Save {
+                        contact: contact.clone(),
+                        name: name.clone(),
+                    },
                     Write::Remove { alias } => Write::Remove {
                         alias: alias.clone(),
                     },
                 })
             });
             match op {
-                Some(Write::Save(contact)) => {
-                    if let Err(e) = save(&contact).await {
+                Some(Write::Save { contact, name }) => {
+                    if let Err(e) = save_as(&contact, name).await {
                         report(
                             &format!("Couldn't save contact {}", contact.local_alias),
                             &e,
@@ -529,13 +564,18 @@ fn enqueue(vk: Vec<u8>, write: Write) {
 /// Persist `contact` in the background, after any earlier write for the
 /// same contact, reporting a failure.
 pub(crate) fn save_in_background(contact: Contact) {
-    enqueue(contact.ml_dsa_vk_bytes.clone(), Write::Save(contact));
+    let vk = contact.ml_dsa_vk_bytes.clone();
+    if queue_save(contact) {
+        start_writer(vk);
+    }
 }
 
 /// Remove a contact in the background, after any earlier write for the same
 /// contact, reporting a failure.
 pub(crate) fn remove_in_background(alias: String, vk: Vec<u8>) {
-    enqueue(vk, Write::Remove { alias });
+    if queue_write(&vk, Write::Remove { alias }) {
+        start_writer(vk);
+    }
 }
 
 fn report(what: &str, e: &CallError) {
@@ -617,9 +657,10 @@ mod tests {
         address_book::clear_for_test();
     }
 
-    /// Two contacts share "bob" and the user verifies one, which stores it
-    /// under its label. A later load, which finds one "bob" stored, must not
-    /// give the name to the other; nor to a third that arrives.
+    /// Two contacts share "bob", and one is stored under its label, as
+    /// unreleased builds stored a contact the user verified. A later load,
+    /// which finds one "bob" stored, must not give the name to the other; nor
+    /// to a third that arrives.
     #[test]
     fn a_later_load_does_not_give_an_ambiguous_name_to_one_of_its_contacts() {
         address_book::clear_for_test();
@@ -697,10 +738,12 @@ mod tests {
         address_book::register_identity(&me);
         let mut own = named(0, "me");
         own.ml_dsa_vk_bytes = me.ml_dsa_vk_bytes();
-        let added = add_loaded(vec![own]);
+        let added = add_loaded(vec![own.clone()]);
         assert_eq!((added.contacts.len(), added.rejected), (0, 1));
         assert!(added.clashed.is_empty());
         assert!(!address_book::is_ambiguous_name("me"));
+        // The user is told once, not at every load.
+        assert!(add_loaded(vec![own]).notices().is_empty());
         address_book::clear_for_test();
     }
 
@@ -962,6 +1005,102 @@ mod tests {
             assert_eq!(label_of(&a.ml_dsa_vk_bytes), clash_label(&a).to_string());
             assert_ne!(label_of(&a.ml_dsa_vk_bytes), label_of(&b.ml_dsa_vk_bytes));
         }
+    }
+
+    /// Load `contacts` into an empty address book, as opening the page does.
+    fn load_afresh(contacts: Vec<Contact>) -> Vec<Contact> {
+        address_book::clear_for_test();
+        add_loaded(contacts).contacts
+    }
+
+    /// Two contacts are named "bob" and the user verifies one, which saves it.
+    /// Were its clash label saved as its name, the next load would find one
+    /// "bob", the unverified one, and send it the mail addressed to "bob".
+    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
+    #[test]
+    fn saving_a_relabelled_contact_keeps_the_name_the_user_gave() {
+        use futures::executor::block_on;
+        let (mut a, b) = (named(0x91, "bob"), named(0x92, "bob"));
+        a.verified = false;
+        let stored = || -> Vec<Contact> {
+            let mut all = block_on(load_all()).unwrap();
+            all.retain(|c| {
+                [&a, &b]
+                    .iter()
+                    .any(|x| x.ml_dsa_vk_bytes == c.ml_dsa_vk_bytes)
+            });
+            all
+        };
+        block_on(save(&a)).unwrap();
+        block_on(save(&b)).unwrap();
+        load_afresh(stored());
+        assert!(address_book::lookup("bob").is_none());
+
+        let shown = address_book::contact_by_vk(&a.ml_dsa_vk_bytes).unwrap();
+        assert_eq!(shown.local_alias, clash_label(&a));
+        let verified = address_book::mark_verified(&shown).unwrap();
+        accept_with(verified, |c| block_on(save(&c)).unwrap()).unwrap();
+
+        load_afresh(stored());
+        assert!(
+            address_book::lookup("bob").is_none(),
+            "mail to bob would go to the contact the user did not verify"
+        );
+        let shown = address_book::contact_by_vk(&a.ml_dsa_vk_bytes).unwrap();
+        assert!(shown.verified);
+        assert_eq!(shown.local_alias, clash_label(&a), "one label, not two");
+
+        // A name the user gave is stored as it is, whatever its shape.
+        let work = named(0x91, "bob~work");
+        address_book::clear_for_test();
+        block_on(save(&work)).unwrap();
+        assert!(stored().iter().any(|c| &*c.local_alias == "bob~work"));
+        for c in [&a, &b] {
+            block_on(remove(&c.ml_dsa_vk_bytes)).unwrap();
+        }
+    }
+
+    /// The name to store is settled when the save is queued: deleting the
+    /// other "bob" ends the clash, and with it the record of what the label
+    /// stood for, possibly before the write starts.
+    #[test]
+    fn a_queued_save_keeps_the_given_name_when_the_clash_ends_first() {
+        WRITES.with(|w| *w.borrow_mut() = KeyQueue::new());
+        let shown = load_afresh(vec![named(0x93, "bob"), named(0x94, "bob")]);
+        let vk = shown[0].ml_dsa_vk_bytes.clone();
+        queue_save(shown[0].clone());
+        address_book::remove_contact(&shown[1].local_alias);
+        assert!(address_book::lookup("bob").is_some());
+        WRITES.with(|w| {
+            let w = w.borrow();
+            let Some(Write::Save { name, .. }) = w.front(&vk) else {
+                panic!("a queued save")
+            };
+            assert_eq!(&**name, "bob");
+        });
+        WRITES.with(|w| *w.borrow_mut() = KeyQueue::new());
+        address_book::clear_for_test();
+    }
+
+    /// What shows contacts redraws when a load ends, in the inbox (which reads
+    /// the generation) as in Contacts.
+    #[test]
+    fn a_load_redraws_what_shows_contacts() {
+        use dioxus::prelude::*;
+        fn app() -> Element {
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::ROOT, || {
+            let login = Signal::new(crate::app::login::LoginController::new());
+            let ab_gen = crate::app::AddressBookGen(Signal::new(0));
+            set_view(login, ab_gen);
+            redraw();
+            assert_eq!(*ab_gen.0.peek(), 1);
+            assert!(login.peek().updated);
+            VIEW.with(|v| v.set(None));
+        });
     }
 
     #[test]
