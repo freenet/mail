@@ -463,7 +463,16 @@ dt "inbox v2: an owner version never wraps" "$D/inbox_v2.rs" \
     '    v.checked_add(1).ok_or_else(|| {' '    Some(v.wrapping_add(1)).ok_or_else(|| {' \
     a_page_state_must_verify_and_versions_never_wrap
 dt "inbox v2 jobs: a pass never seen delivered is never pushed" "$D/inbox_jobs.rs" \
-    'if e.delivered == 0 {' 'if false {' a_sealed_message_never_sent_sends_nothing
+    'if !e.reached_contact() {' 'if false {' a_sealed_message_never_sent_sends_nothing
+dt "inbox v2: a reissue that expires earlier is still new" "$D/inbox_v2.rs" \
+    '(self.delivered_epoch, self.delivered) >= (self.epoch, self.expiry)' \
+    'self.delivered >= self.expiry' a_lost_reissue_that_expires_earlier_is_sent_again
+dt "inbox v2: an expired pass's replacement is sent until it lands" "$D/inbox_v2.rs" \
+    'established = e.reached_contact();' 'established = false;' \
+    a_lost_replacement_of_an_expired_pass_is_sent_until_it_lands,an_expired_pass_is_replaced_once_there_is_a_way_to_send_it
+dt "inbox v2: a lapsed pass stays until it is replaced" "$D/inbox_v2.rs" \
+    'dead && full' 'dead || full' \
+    an_expired_pass_is_replaced_once_there_is_a_way_to_send_it,a_lapsed_pass_its_contact_had_goes_only_from_a_full_ledger
 dt "inbox v2: zero page entropy is refused" "$D/inbox_v2.rs" \
     'if entropy.0 == [0; 32] {' 'if false {' v2_operations_refuse_zero_entropy
 dt "inbox v2: the page cannot write the delegate's records" "$D/store.rs" \
@@ -523,7 +532,7 @@ dt "inbox v2: invites have their own cap" "$D/inbox_v2.rs" \
                 return Err(' '            if false {
                 return Err(' invites_never_fill_the_pass_ledger
 dt "inbox v2: the ledger is pruned as time moves" "$D/inbox_v2.rs" \
-    'prune_ledger(s, me, &mut rec, t, Some(PRUNE_PER_CALL))?;' 'let _ = PRUNE_PER_CALL;' \
+    'prune_ledger(s, me, &mut rec, t, Some(PRUNE_PER_CALL), false)?;' 'let _ = PRUNE_PER_CALL;' \
     the_ledger_is_pruned_as_time_moves
 dt "inbox v2: dead held passes give way at the cap" "$D/inbox_v2.rs" \
     '} else if pruned || prune_held(s, &me.addr)? == 0 {' '} else if true {' \

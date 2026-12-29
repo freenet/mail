@@ -476,8 +476,8 @@ impl Renewing<'_> {
         if let (Some(st), Some(p)) = (&state, &e.pending)
             && w::delivered(st, &p.id)
         {
-            e.delivered = e.delivered.max(p.expiry);
-            e.pending = None;
+            let (epoch, expiry) = (p.epoch, p.expiry);
+            e.note_delivered(epoch, expiry);
             changed = true;
         }
         if changed {
@@ -486,8 +486,9 @@ impl Renewing<'_> {
         // A pass the contact has never been seen to get came with mail the
         // page sealed, which it may never have sent: it is read back for
         // while that mail could still land, and nothing is sent for it, so
-        // composing to someone never makes this node write to them.
-        if e.delivered == 0 {
+        // composing to someone never makes this node write to them. One that
+        // replaced an expired pass the contact had is sent like a renewal.
+        if !e.reached_contact() {
             if state.is_none() && e.pending.is_some() {
                 self.done.missing.push(id);
             }
@@ -499,10 +500,10 @@ impl Renewing<'_> {
                 .map(|end| (now + v2::RESEND_AFTER).min(end)));
         }
         let renewing = now >= v2::refresh_at(&rec, &pass_id, &e) || e.expiry <= now;
-        if !renewing && e.expiry <= e.delivered {
+        if !renewing && e.has_current() {
             return Ok(Some(v2::refresh_at(&rec, &pass_id, &e)));
         }
-        if let Some(p) = e.pending.as_ref().filter(|p| p.expiry >= e.expiry)
+        if let Some(p) = e.current_pending()
             && !renewing
             && now < p.at + v2::RESEND_AFTER
         {

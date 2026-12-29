@@ -289,6 +289,9 @@ pub(crate) fn note_foreign(rec: &mut InboxRecord, owner: &w::OwnerRecord, now: u
 pub struct Pending {
     pub id: B32,
     pub expiry: u64,
+    /// The certificate's epoch (0 in an entry from before this was kept).
+    #[serde(default)]
+    pub epoch: u32,
     /// Node time it was sealed.
     pub at: u64,
 }
@@ -313,7 +316,8 @@ pub struct LedgerEntry {
     /// Invite mail drained under it, by id: `used` is its size, which only
     /// grows, so no usage entry ever signs a lower `used` (decision 23).
     pub drained: BTreeSet<B32>,
-    /// The largest expiry of a certificate seen to reach the contact.
+    /// The expiry of the newest certificate seen to reach the contact (0:
+    /// none). Its epoch is `delivered_epoch`: see [`LedgerEntry::has_current`].
     pub delivered: u64,
     pub pending: Option<Pending>,
     /// The epoch its revocation was signed with.
@@ -323,6 +327,44 @@ pub struct LedgerEntry {
     /// failed: the next waits twice as long, up to a day.
     #[serde(default)]
     pub misses: u32,
+    /// The epoch of the certificate `delivered` is the expiry of (0, so older
+    /// than any, in an entry from before this was kept: its certificate is
+    /// sent once more).
+    #[serde(default)]
+    pub delivered_epoch: u32,
+    /// It replaced an expired pass that had reached the contact, so the renew
+    /// job sends it even though nothing of its own was seen to arrive yet.
+    #[serde(default)]
+    pub established: bool,
+}
+
+impl LedgerEntry {
+    /// Whether the contact was seen to get the current certificate, or a
+    /// newer one. A certificate is newer by its epoch first, as for whoever
+    /// holds it ([`hold`]): lifetimes are drawn, so one reissued after a bump
+    /// may expire before the one it replaces.
+    pub fn has_current(&self) -> bool {
+        (self.delivered_epoch, self.delivered) >= (self.epoch, self.expiry)
+    }
+
+    /// The message read back for, if it carries the current certificate.
+    pub fn current_pending(&self) -> Option<&Pending> {
+        self.pending
+            .as_ref()
+            .filter(|p| (p.epoch, p.expiry) >= (self.epoch, self.expiry))
+    }
+
+    /// The contact got the certificate of `epoch` that expires at `expiry`.
+    pub(crate) fn note_delivered(&mut self, epoch: u32, expiry: u64) {
+        (self.delivered_epoch, self.delivered) =
+            (self.delivered_epoch, self.delivered).max((epoch, expiry));
+        self.pending = None;
+    }
+
+    /// Whether the contact has had this pass or one it replaced.
+    pub fn reached_contact(&self) -> bool {
+        self.delivered != 0 || self.established
+    }
 }
 
 pub(crate) fn item(kind: ItemKind, owner: &Addr, id: &[u8]) -> ItemRef {
@@ -755,16 +797,6 @@ fn refresh(
     true
 }
 
-/// When the renew job should next look at `e`: a certificate the contact
-/// has not been seen to get is looked at again soon.
-pub fn next_look(rec: &InboxRecord, pass_id: &B16, e: &LedgerEntry, now: u64) -> u64 {
-    match &e.pending {
-        _ if e.expiry <= e.delivered => refresh_at(rec, pass_id, e),
-        Some(p) => p.at + RESEND_AFTER,
-        None => now,
-    }
-}
-
 /// Set when the renew job looks at `contact` next (`None`: never).
 pub(crate) fn set_due(
     s: &mut Space<'_>,
@@ -815,8 +847,8 @@ pub(crate) fn clear_absent(s: &mut Space<'_>, owner: &Addr, contact: &B24) -> Re
 }
 
 /// Message `id` carries pass `pass_id`'s current certificate to its
-/// contact. Recorded when the contact has not been seen to get one that
-/// late (always, with `resend`), so the renew job reads back for it.
+/// contact. Recorded when the contact has not been seen to get it (always,
+/// with `resend`), so the renew job reads back for it.
 pub(crate) fn note_sent(
     s: &mut Space<'_>,
     me: &Me,
@@ -832,18 +864,18 @@ pub(crate) fn note_sent(
     // A message older than the window can no longer land: a page may never
     // have sent it, so a newer one takes its place.
     let waiting = e
-        .pending
-        .as_ref()
-        .is_some_and(|p| p.expiry >= e.expiry && now < p.at + w::WINDOW_BACK);
+        .current_pending()
+        .is_some_and(|p| now < p.at + w::WINDOW_BACK);
     let Some(contact) = e
         .issued_for
-        .filter(|_| e.expiry > e.delivered && (resend || !waiting))
+        .filter(|_| !e.has_current() && (resend || !waiting))
     else {
         return Ok(());
     };
     e.pending = Some(Pending {
         id: ByteArray::new(*id),
         expiry: e.expiry,
+        epoch: e.epoch,
         at: now,
     });
     save(s, at, &e, generation)?;
@@ -875,6 +907,8 @@ fn new_entry(
         pending: None,
         revoked_epoch: 0,
         misses: 0,
+        delivered_epoch: 0,
+        established: false,
     };
     start_term(&mut e, now, rng);
     (pass_id_of(&me.dsa, &nonce), e)
@@ -897,19 +931,23 @@ fn contact_pass(
         save(s, item(ItemKind::InboxV2, &me.addr, &[]), &rec, rec_gen)?;
         rec_gen = record(s, &me.addr)?.0;
     }
+    let mut established = false;
     if let Some(pass_id) = rec.issued.get(&contact).copied() {
         let at = item(ItemKind::PassLedger, &me.addr, pass_id.as_slice());
         if let Some((generation, mut e)) = load::<LedgerEntry>(s, &at)?
             && !e.revoked
-            && e.expiry > now
         {
-            if refresh(&rec, &pass_id, &mut e, now, rng) {
-                save(s, at, &e, generation)?;
+            if e.expiry > now {
+                if refresh(&rec, &pass_id, &mut e, now, rng) {
+                    save(s, at, &e, generation)?;
+                }
+                return Ok((pass_id, pass_of(me, &pass_id, &e)));
             }
-            return Ok((pass_id, pass_of(me, &pass_id, &e)));
+            established = e.reached_contact();
         }
     }
-    let (pass_id, e) = new_entry(me, &rec, Some(contact), PassClass::Contact, now, rng);
+    let (pass_id, mut e) = new_entry(me, &rec, Some(contact), PassClass::Contact, now, rng);
+    e.established = established;
     new_ledger_entry(s, me, &mut rec, &pass_id, &e, now)?;
     rec.issued.insert(contact, pass_id);
     rec.due.insert(contact, now);
@@ -939,7 +977,7 @@ fn new_ledger_entry(
     match save(s, at.clone(), e, 0) {
         Err(f) if f.code == FailureCode::CapReached => {
             let owner_time = rec.max_owner_time.max(now);
-            prune_ledger(s, me, rec, owner_time, None)?;
+            prune_ledger(s, me, rec, owner_time, None, true)?;
             save(s, at, e, 0)
         }
         other => other,
@@ -949,8 +987,15 @@ fn new_ledger_entry(
 /// Whether ledger entry `e` can go: its revocation (if any) is pruned from
 /// the inbox at `owner_time`, and no certificate of it is admitted there.
 /// A contact's current pass stays until it is dead: the renew job reissues
-/// it after a bump.
-fn prunable(rec: &InboxRecord, pass_id: &B16, e: &LedgerEntry, owner_time: u64) -> bool {
+/// it after a bump. One the contact has had stays even then, since the renew
+/// job still has to replace it, unless the ledger is `full`.
+pub(crate) fn prunable(
+    rec: &InboxRecord,
+    pass_id: &B16,
+    e: &LedgerEntry,
+    owner_time: u64,
+    full: bool,
+) -> bool {
     let oldest = oldest_epoch(rec, owner_time);
     let dead = e.max_expiry.saturating_add(w::WINDOW_BACK) <= owner_time;
     let current = e
@@ -958,6 +1003,8 @@ fn prunable(rec: &InboxRecord, pass_id: &B16, e: &LedgerEntry, owner_time: u64) 
         .is_some_and(|c| rec.issued.get(&c) == Some(pass_id));
     if e.revoked {
         dead || e.revoked_epoch < oldest
+    } else if current && e.reached_contact() {
+        dead && full
     } else {
         dead || (!current && e.epoch < oldest)
     }
@@ -971,6 +1018,7 @@ fn prune_ledger(
     rec: &mut InboxRecord,
     owner_time: u64,
     limit: Option<usize>,
+    full: bool,
 ) -> Result<(), Failure> {
     let (_, ids) = s.index(&crate::store::index_rel(
         ItemKind::PassLedger,
@@ -990,7 +1038,7 @@ fn prune_ledger(
         let Some((generation, e)) = load::<LedgerEntry>(s, &at)? else {
             continue;
         };
-        if !prunable(rec, pass_id, &e, owner_time) {
+        if !prunable(rec, pass_id, &e, owner_time, full) {
             continue;
         }
         crate::handlers::delete_item(s, at, generation)?;
@@ -1022,10 +1070,9 @@ pub fn issue_pass(
             let (pass_id, pass) = contact_pass(s, &me, &contact, now, &mut rng)?;
             let at = item(ItemKind::PassLedger, addr, pass_id.as_slice());
             if let Some((generation, mut e)) = load::<LedgerEntry>(s, &at)?
-                && e.delivered < e.expiry
+                && !e.has_current()
             {
-                e.delivered = e.expiry;
-                e.pending = None;
+                e.note_delivered(e.epoch, e.expiry);
                 let (_, rec) = record(s, addr)?;
                 let next = refresh_at(&rec, &pass_id, &e);
                 save(s, at, &e, generation)?;
@@ -1037,7 +1084,7 @@ pub fn issue_pass(
             let (generation, mut rec) = record(s, addr)?;
             if rec.invites.len() >= MAX_INVITES {
                 let owner_time = rec.max_owner_time;
-                prune_ledger(s, &me, &mut rec, owner_time.max(now), None)?;
+                prune_ledger(s, &me, &mut rec, owner_time.max(now), None, false)?;
             }
             if rec.invites.len() >= MAX_INVITES {
                 return Err(fail(
@@ -1777,7 +1824,7 @@ pub(crate) fn owner_update(
         // the window needs none.
         tombstones.retain(|_, sent| sent.saturating_add(w::WINDOW_BACK) >= t);
         // Ledger entries this time leaves with nothing to sign go.
-        prune_ledger(s, me, &mut rec, t, Some(PRUNE_PER_CALL))?;
+        prune_ledger(s, me, &mut rec, t, Some(PRUNE_PER_CALL), false)?;
     }
     let o = &state.owner;
     let needs_owner = tombstones != o.tombstones
