@@ -504,7 +504,7 @@ pub fn create_inbox(
             rec.max_version = next_version(state.owner.version)?;
             // The time stays: moved here, it would drop mail nobody has
             // drained, and the contract refuses a state holding anything its
-            // time no longer admits. The next drain's `AdvanceTime` moves it.
+            // time no longer admits. The clock job moves it, draining first.
             rec.max_owner_time = state.time.owner_time;
             rec.pass_epoch = state.owner.pass_epoch;
             rec.prev_epoch_until = state.owner.prev_epoch_until;

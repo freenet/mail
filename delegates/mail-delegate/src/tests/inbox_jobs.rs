@@ -2689,9 +2689,11 @@ fn a_takeover_keeps_what_waited_longer_than_the_window() {
     assert_eq!(after.messages, before.messages);
     assert_eq!(after.revoked, before.revoked);
     assert_eq!(after.usage, before.usage);
+    assert_eq!(after.time.owner_time, before.time.owner_time);
 
     // The restored node's own runs drain it, then move the time.
     world.env = other;
+    assert_eq!(world.record(&a).max_owner_time, before.time.owner_time);
     settle(&mut world);
     assert_eq!(texts(&world.inbound(&a)), ["waiting"]);
     assert!(world.state(&a).time.owner_time > before.time.owner_time);
