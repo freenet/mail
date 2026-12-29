@@ -2,12 +2,12 @@
 # Tag a freenet-email release and push the tag.
 #
 # scripts/release.sh publishes, then opens the published-contract/ snapshot
-# PR (release/v<version>). main only takes squash merges, so the snapshot
+# PR (release/v<version>). release/0.2 only takes squash merges, so the snapshot
 # lands under a new SHA. Once that PR has merged, run this: it finds the
-# `chore(release): v<version> ...` commit on origin/main and tags exactly
+# `chore(release): v<version> ...` commit on origin/release/0.2 and tags exactly
 # that commit, so it cannot tag a later commit or an unmerged state.
 #
-# The snapshot commit records `Published-From: <sha>`, the main commit the
+# The snapshot commit records `Published-From: <sha>`, the release/0.2 commit the
 # webapp was built from. If the snapshot was merged onto any other base,
 # the tagged tree would include code that was never published, so this
 # refuses unless --allow-base-drift is given. It also recomputes the contract
@@ -52,6 +52,10 @@ done
 TAG="v$VERSION"
 # v0.2.x is released and tagged from its own branch (see release.sh).
 RELEASE_BRANCH="release/0.2"
+case "$VERSION" in
+    0.2.*) ;;
+    *) echo "error: $RELEASE_BRANCH tags only v0.2.x; tag $VERSION from main" >&2; exit 1 ;;
+esac
 
 die() {
     echo "error: $*" >&2
