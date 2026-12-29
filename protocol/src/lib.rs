@@ -24,7 +24,8 @@ use serde_bytes::ByteBuf;
 pub const PROTOCOL_VERSION: u16 = 1;
 
 /// Largest response the delegate sends. List operations page to stay under
-/// it.
+/// it. The one exception is an `ExportForSuccessor` page holding a single
+/// secret too large to fit.
 pub const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 /// Largest body one stored item may have.
 pub const MAX_ITEM_BYTES: usize = 256 * 1024;
