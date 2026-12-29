@@ -327,7 +327,7 @@ fn update_rejects_token_with_invalid_slot() {
 /// stays stable across policy tweaks.
 ///
 /// Post-#223 the contract enforces `assignment.tier >= settings.minimum_tier`
-/// (floor semantics matching sender-side `pick_spend_tier`), not strict
+/// (`minimum_tier` is a floor), not strict
 /// equality, so a stronger-tier token would *not* be rejected here. See
 /// `update_accepts_stronger_tier_than_recipient_policy` for the positive
 /// case.
@@ -1503,8 +1503,8 @@ fn modify_settings_accepts_verified_senders_at_cap() {
 /// Bug 2 (`verify_token_policy` strict equality): under the old
 /// `assignment.tier != settings.minimum_tier` check, a token minted at a
 /// stronger tier (longer period) was rejected even though it satisfies
-/// the recipient's floor. Post-#223 the check is `<` (floor semantics
-/// matching sender-side `pick_spend_tier`), so stronger tiers land.
+/// the recipient's floor. Post-#223 the check is `<`, so stronger tiers
+/// land.
 #[test]
 fn update_accepts_stronger_tier_than_recipient_policy() {
     let owner_sk = make_inbox_keypair();
