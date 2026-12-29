@@ -5,7 +5,7 @@
 # command. Stops at each irreversible action and asks for confirmation.
 #
 # Preconditions (checked up front, fail fast):
-#   • Working tree is clean and on `main`
+#   • Working tree is clean and on `release/0.2`, equal to origin's
 #   • `cargo make test` passes
 #   • The production ed25519 key exists at
 #     $WEB_CONTAINER_KEY_FILE (default ~/.config/freenet-email/web-container-keys.toml)
@@ -51,6 +51,14 @@ fi
 
 TAG="v$VERSION"
 
+# This copy of the script releases v0.2.x, from its own branch and nothing
+# else. main has its own copy, which releases only from main.
+RELEASE_BRANCH="release/0.2"
+case "$VERSION" in
+    0.2.*) ;;
+    *) echo "error: $RELEASE_BRANCH releases only v0.2.x; release $VERSION from main" >&2; exit 1 ;;
+esac
+
 # ─── Helpers ───────────────────────────────────────────────────────────────
 
 die() {
@@ -77,8 +85,8 @@ echo "═══ Preflight ══════════════════
 
 # Git state
 CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
-if [ "$CURRENT_BRANCH" != "main" ]; then
-    die "not on main (current branch: $CURRENT_BRANCH)"
+if [ "$CURRENT_BRANCH" != "$RELEASE_BRANCH" ]; then
+    die "not on $RELEASE_BRANCH (current branch: $CURRENT_BRANCH)"
 fi
 if [ -n "$(git status --porcelain)" ]; then
     die "working tree is dirty. Commit or stash first."
@@ -102,10 +110,10 @@ remote_ref_absent() {
 remote_ref_absent "refs/tags/$TAG" \
     || die "tag $TAG already exists on origin. Either bump the version or delete it remotely."
 
-# Publish exactly what is on origin/main.
-git fetch -q origin +refs/heads/main:refs/remotes/origin/main
-if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
-    die "local main ($(git rev-parse --short HEAD)) is not origin/main ($(git rev-parse --short origin/main)). Pull first."
+# Publish exactly what is on origin.
+git fetch -q origin "+refs/heads/$RELEASE_BRANCH:refs/remotes/origin/$RELEASE_BRANCH"
+if [ "$(git rev-parse HEAD)" != "$(git rev-parse "origin/$RELEASE_BRANCH")" ]; then
+    die "local $RELEASE_BRANCH ($(git rev-parse --short HEAD)) is not origin/$RELEASE_BRANCH ($(git rev-parse --short "origin/$RELEASE_BRANCH")). Pull first."
 fi
 # The commit the release is built from, published from, and tagged.
 SOURCE_SHA=$(git rev-parse HEAD)
@@ -193,7 +201,7 @@ else
     echo "  ✓ Freenet node reachable on :${FREENET_PORT}"
 fi
 
-echo "  ✓ clean tree on main"
+echo "  ✓ clean tree on $RELEASE_BRANCH"
 echo "  ✓ tag $TAG available"
 
 # The frozen artifacts the release publishes and the UI embeds.

@@ -992,6 +992,7 @@ pub(super) fn IdentifiersList() -> Element {
     rsx! {
         div { class: "fm-pre",
             Topbar {}
+            super::dev_notice::DevNotice {}
             section { class: "page screen",
                 div { class: "col-wide",
                     if create_alias_form.read().0 {
@@ -1778,6 +1779,7 @@ pub(super) fn GetOrCreateIdentity() -> Element {
     rsx! {
         div { class: "fm-pre",
             Topbar {}
+            super::dev_notice::DevNotice {}
             section { class: "page screen",
                 div { class: "col",
                     if !import_form_state.read().0 {

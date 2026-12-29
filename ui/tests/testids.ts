@@ -14,6 +14,8 @@ interface TestIds {
   fmAvatar: string;
   fmLogout: string;
   fmSearch: string;
+  fmDevNotice: string;
+  fmDevNoticeDismiss: string;
   fmComposeBtn: string;
   fmHamburger: string;
   fmBack: string;

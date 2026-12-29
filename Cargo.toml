@@ -49,7 +49,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.2.7"
+version = "0.2.8"
 edition = "2024"
 license = "LGPL-3.0-or-later"
 

@@ -383,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "freenet-email-core"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "ed25519-dalek",
  "freenet-email-facade-types",
