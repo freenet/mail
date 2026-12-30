@@ -558,7 +558,7 @@ fn a_ledger_entry_without_a_delivered_epoch_still_reads() {
         max_expiry: u64,
         renew_at: u64,
         revoked: bool,
-        drained: std::collections::BTreeSet<w::B32>,
+        drained: BTreeMap<w::B32, u64>,
         delivered: u64,
         pending: Option<OldPending>,
     }
