@@ -856,7 +856,6 @@ fn pass_timing_is_coarse_and_spread() {
             max_expiry: 0,
             renew_at: 0,
             revoked: false,
-            drained: Default::default(),
             delivered: 0,
             pending: None,
             revoked_epoch: 0,

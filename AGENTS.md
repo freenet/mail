@@ -165,18 +165,15 @@ recovery-key codec. Its encoding is pinned per variant in
   lost, or the tab closed before it was sent.
   `UpdateInboxV2` drains the state it is given before signing any change, and a
   message is tombstoned only in an update returned after it was stored. An
-  invite's count goes out with each update until the inbox shows it
-  (`InboxRecord.usage_due`), whether or not its message needed a tombstone, and
-  the jobs do not wait for the clock to send it. It counts only messages the
-  update keeps out of the inbox, and is not signed while the contract's full
-  usage set would cut it. The admission decides what is a use, so a message that
-  does not open is one too. The count and the tombstone leave together: while
-  the invite's ledger entry fails to read or write, its message is stored but
-  stays in the inbox, holding nothing up, until it is counted or its window
-  ends. A count that would push out a message not stored yet waits.
-  `RepublishInboxV2` signs the counts again from the ledger. A page's copy of
-  the inbox never shows a count as published: it may hold an update the network
-  never got.
+  invite's count is what that state shows plus the invite's messages in it that
+  the update removes, by tombstone or by time (`uses`), so a message frees its
+  place only together with its count and no count passes what left the inbox. A
+  later count could push out mail that came in between. The admission decides
+  what is a use, so a message that does not open is one too, and neither the
+  ledger nor the record is asked. An update of a page's copy carries that
+  copy's owner record, time and counts along, since the network may have lost
+  the update that made them. `InboxRecord.invites` keeps the highest count
+  signed, for `RepublishInboxV2`.
   `SealV2` picks the admission (held pass, owner, quarantine), clamps
   `sent_time` into the recipient's window, and reports a lapsed pass or a full
   queue; the caller reads the inbox back, since a filtered update is not an

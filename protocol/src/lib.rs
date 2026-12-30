@@ -473,9 +473,8 @@ pub struct InboxV2Update {
     /// Messages left for the next call.
     pub remaining: u32,
     /// Messages left in the inbox although they were tried: storage is full,
-    /// a Ghost Key proof only this node's copy can confirm, the tombstones are
-    /// full (those are stored and leave once older tombstones expire), or an
-    /// invite's use could not be counted (stored too, and tried again).
+    /// a Ghost Key proof only this node's copy can confirm, or the tombstones
+    /// are full (those are stored and leave once older tombstones expire).
     pub full: u32,
     /// Earlier stranger messages this call removed to make room: only the
     /// newest drained ones are kept (decision 21).
