@@ -152,7 +152,11 @@ pub(crate) async fn accept(identity: Addr, m: &Inbound, petname: &str) -> Result
         .collect();
     note_accepted(identity, &theirs).await?;
     let mut said = format!("Accepted {name}: their mail now goes straight to your inbox.");
-    if contacts::by_addr(&m.from).is_none() {
+    // One carried over from v0.2.x is added again, for the label they gave:
+    // they keep the name they have.
+    let noted = contacts::by_addr(&m.from)
+        .is_some_and(|c| crate::app::contact_store::v2_notes(&c.ml_dsa_vk_bytes).is_some());
+    if !noted {
         let address = crate::address::display(&m.from.0);
         // The petname the user gave, never their label unasked (M2): with
         // none, the start of their address. Their label is kept beside it,

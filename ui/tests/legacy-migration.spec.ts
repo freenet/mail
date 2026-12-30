@@ -113,8 +113,8 @@ test("a v0.2.7 identity and its archive arrive from the frozen delegates", async
 
     // The seeded identity has no v1 inbox, so it arrives unconfirmed. Sending
     // asks the user to confirm it, and confirming must resume the send on a
-    // real node: the token record is created on the node and the page has to
-    // hold it before the send runs. An offline test cannot show this.
+    // real node, through the identity's v2 inbox. (Confirming still waits for
+    // the v0.2.x token record.) An offline test cannot show this.
     const burger = app.locator('[data-testid="fm-hamburger"]');
     if (await burger.isVisible().catch(() => false)) await burger.click();
     await app.locator('[data-testid="fm-compose-btn"]').click();
@@ -205,6 +205,23 @@ test("a v0.2.7 identity and its archive arrive from the frozen delegates", async
       app.locator(".fm-contact-row .alias").filter({ hasText: "bob" }),
       "the contact is still there",
     ).toHaveCount(1, { timeout: 30_000 });
+
+    // Writing to him by name looks for his v2 inbox, as a release does: this
+    // build has no v0.2.x send path. He has not updated, so there is none.
+    if (await burger.isVisible().catch(() => false)) await burger.click();
+    await app.locator('[data-testid="fm-compose-btn"]').click();
+    await sheet.locator('input[placeholder="alias or address"]').fill("bob");
+    await expect(
+      sheet.locator('[data-testid="fm-v2-recipient-note"]'),
+      "Compose says the contact may need to update",
+    ).toContainText("may need to update Mail", { timeout: 90_000 });
+    await sheet.locator('input[placeholder="subject"]').fill("too early");
+    await sheet.locator("textarea.sheet-textarea").fill("body");
+    await sheet.locator('[data-testid="fm-send"]').click();
+    await expect(
+      app.locator('[data-testid="fm-v2-outcome"]').filter({ hasText: "may need to update Mail" }),
+      "Send says it too",
+    ).toBeVisible({ timeout: 90_000 });
     expect(pumpError, "the permission pump hit an error").toBeNull();
   } finally {
     clearInterval(pump);

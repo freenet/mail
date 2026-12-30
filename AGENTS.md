@@ -1058,8 +1058,9 @@ cd ui/tests && npx playwright test
 ```
 
 The `example-data` feature seeds two identities (`address1`,
-`address2`) with mock inboxes and supports in-memory message delivery
-between them — no Freenet node required. The Playwright tests
+`address2`) with seeded mail, and delivers between them through the page's
+model of the v2 inboxes — no Freenet node required. A first message waits in
+the recipient's new-contacts queue until it is accepted. The Playwright tests
 exercise multi-turn cross-inbox messaging (compose → send → switch
 identity → verify delivery → reply).
 
@@ -1122,9 +1123,9 @@ CI scope: this target is heavy (full freenet network + dx build
 ### Manual E2E checklist (against a local node)
 
 This checklist validates the pieces that unit tests and Playwright
-can't cover: real WebSocket framing, real AFT token mint/burn, real
-ML-KEM encapsulation + ChaCha20-Poly1305 round trip through the inbox
-contract state.
+can't cover: real WebSocket framing and a real sealed round trip through
+the v2 inbox contract state. (The v0.2.x way of sending, AFT tokens
+included, is only in `cargo make test-e2e-real-node`.)
 
 1. `cargo make run-node` in one terminal
 2. `cargo make publish-email-test` in another
@@ -1136,9 +1137,10 @@ contract state.
 6. As A, click "+ Import contact", paste B's card, set a local label, click Import
 7. A sends a message to B by typing the imported alias into the To field
    (the compose form should show a fingerprint badge once the alias resolves);
-   sending burns an AFT token
-8. B receives, decrypts, and reads the message
-9. Token accounting check: A's remaining tokens decremented
+   the outcome names B's new-contacts queue
+8. B opens Settings, Address & new contacts, accepts A, and reads the message
+   in the inbox
+9. A sends B another message: it goes straight to B's inbox
 
 Notes:
 - Single-user identity creation only validates the inbox/AFT/encryption

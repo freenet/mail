@@ -246,6 +246,18 @@ test.describe("Inbox v2 (offline)", () => {
     await expect(outcome).toHaveAttribute("data-delivered", "false");
     await expect(outcome).toContainText("need to update Mail");
 
+    // An old address of nobody known: Compose says what to ask for, and Send
+    // keeps the sheet.
+    sheet = await compose(page, "4".repeat(44), "old address");
+    const hint = sheet.locator(tid(TID.fmComposeRecipientHint));
+    await expect(hint).toContainText("Ask them for their new address");
+    await page.locator(tid(TID.fmSend)).click();
+    await expect(
+      page.locator(tid(TID.fmToast), { hasText: "Ask them for their new address" }),
+    ).toBeVisible();
+    await expect(sheet).toBeVisible();
+    await page.locator(".sheet-x").click();
+
     await switchTo(page, "address2");
     await openAddressSettings(page);
     await expect(

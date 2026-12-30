@@ -1,4 +1,4 @@
-//! Inbox v2 on screen: your address and invites, v2 contacts with their
+//! Inbox v2 on screen: your address and invites, contacts with their
 //! passes, the compose note for a v2 recipient, and the warning that an
 //! identity is active on another node.
 
@@ -47,7 +47,7 @@ pub(crate) fn ForeignNodeWarning(addr: Addr) -> Element {
     }
 }
 
-/// Settings: your v2 address, invites, and v2 contacts.
+/// Settings: your v2 address, invites, and contacts.
 #[component]
 pub(crate) fn ScrAddress() -> Element {
     let user = use_context::<Signal<User>>();

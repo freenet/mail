@@ -359,8 +359,9 @@ test.describe("Send returns to inbox view (regression: spawn_forever)", () => {
 //
 // #290 FIXED: toast.rs::push_toast now starts the TTL timer with
 // dioxus_core::spawn_forever, so it survives the compose sheet unmounting on
-// navigate-away. The 'Sent' toast auto-dismisses after its TTL. This guards
-// the fix — it fails if the timer is ever re-tied to a component scope.
+// navigate-away. This guards the fix — it fails if the timer is ever re-tied to
+// a component scope. The toast is now the one that reports the outcome
+// ("Delivered to ..."), once the inbox has been read back.
 test.describe("'Sent' toast auto-dismisses after send (#290)", () => {
   test("the success toast disappears on its own after its TTL", async ({
     page,

@@ -1000,6 +1000,11 @@ fn a_contact_carried_over_from_v0_2_is_written_to_by_name() {
         contacts::route("carried-bob", None, false),
         Ok(contacts::Route::V2(b))
     );
+    // The safeguards see the same name, spaces or not.
+    assert_eq!(
+        send::check_recipient(" carried-bob ", None, false, true, &b),
+        Ok(())
+    );
     // A name since changed: the recipient the sheet recorded still counts.
     let chosen = crate::app::address_book::address_choice("carried-bob").unwrap();
     assert_eq!(
@@ -1044,4 +1049,24 @@ fn an_identity_can_write_to_itself() {
     let a = identity("v2-self-a");
     assert!(block_on(send::send(a, a, &body("note to self"))).delivered());
     assert_eq!(drain(a), vec!["note to self".to_string()]);
+}
+
+/// Accepting mail from a contact carried over from v0.2.x keeps their name
+/// and verification, and notes the label they gave.
+#[test]
+fn accepting_a_carried_over_contact_keeps_them_and_notes_their_label() {
+    let (a, b) = (identity("v2-cq-a"), identity("v2-cq-b"));
+    net::offline::forget_own(&a);
+    let theirs = block_on(contacts::resolve(a)).unwrap();
+    carried_over("carried-ann", &theirs.vk, &theirs.kem_ek);
+    assert!(block_on(send::send(a, b, &body("hello"))).delivered());
+    drain(b);
+    let m = block_on(owner::read_inbound(b)).unwrap().remove(0);
+    let said = block_on(super::queue::accept(b, &m, "someone")).unwrap();
+    assert!(said.starts_with("Accepted carried-ann"), "{said}");
+    let kept = contacts::by_addr(&a).unwrap();
+    assert_eq!(&*kept.local_alias, "carried-ann");
+    assert!(kept.verified);
+    let notes = crate::app::contact_store::v2_notes(&theirs.vk).expect("notes");
+    assert_eq!(notes.label.as_deref(), Some("sender"));
 }
