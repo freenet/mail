@@ -329,6 +329,26 @@ fn a_lost_replacement_of_an_expired_pass_is_sent_until_it_lands() {
     assert_eq!(cert.pass_id, id);
 }
 
+/// Takes the clock past the renewal of `pass`, its expiry, and the time
+/// `issuer` prunes a dead pass at, with the jobs run on the way. Returns what
+/// they sent. The steps are counted, not taken until the record shows the time:
+/// a record that is never saved must fail the test, not hang it.
+fn let_lapse(world: &mut World, issuer: &Addr, pass: &w::Pass) -> Vec<(Addr, InboxDelta)> {
+    world.advance(pass.cert.expiry - DAY - world.env.now.unwrap());
+    let mut updates = settle(world);
+    world.advance(DAY + 1);
+    updates.extend(settle(world));
+    for _ in 0..3 {
+        world.advance(7 * DAY);
+        updates.extend(settle(world));
+    }
+    assert!(
+        world.record(issuer).max_owner_time >= pass.cert.expiry + w::WINDOW_BACK + 7 * DAY,
+        "the inbox's time is past where a dead pass is pruned"
+    );
+    updates
+}
+
 /// Bob's pass expires while Alice holds none of his to send the new one
 /// through, whether his inbox is Open or asks for a Ghost Key. The lapsed
 /// pass stays as it is, and Alice's node keeps asking, so once Bob writes,
@@ -345,17 +365,12 @@ fn an_expired_pass_is_replaced_once_there_is_a_way_to_send_it() {
         let pass = world.issue(&a, Some(b), None);
         hold(&mut world, &b, pass.clone());
         world.change(&b, OwnerChange::SetQuarantine(mode));
-        // Past its renewal, then past its expiry.
-        world.advance(pass.cert.expiry - DAY - world.env.now.unwrap());
-        let mut sent = messages_to(&settle(&mut world), &b);
-        world.advance(DAY + 1);
-        sent += messages_to(&settle(&mut world), &b);
-        // Until Alice's clock is past where a dead pass is pruned.
-        while world.record(&a).max_owner_time < pass.cert.expiry + w::WINDOW_BACK + 7 * DAY {
-            world.advance(7 * DAY);
-            sent += messages_to(&settle(&mut world), &b);
-        }
-        assert_eq!(sent, 0, "{mode:?}: never through quarantine");
+        let updates = let_lapse(&mut world, &a, &pass);
+        assert_eq!(
+            messages_to(&updates, &b),
+            0,
+            "{mode:?}: never through quarantine"
+        );
         assert!(
             world.record(&a).due.contains_key(&ByteArray::new(b.0)),
             "{mode:?}: still looked at"
@@ -392,10 +407,7 @@ fn revoking_a_lapsed_pass_ends_its_renewals() {
         let pass = world.issue(&a, Some(b), None);
         hold(&mut world, &b, pass.clone());
         world.change(&b, OwnerChange::SetQuarantine(mode));
-        while world.record(&a).max_owner_time < pass.cert.expiry + w::WINDOW_BACK + 7 * DAY {
-            world.advance(7 * DAY);
-            settle(&mut world);
-        }
+        let_lapse(&mut world, &a, &pass);
         let key = ByteArray::new(b.0);
         assert!(world.record(&a).due.contains_key(&key));
         let pass_id = freenet_mail_protocol::PassId(pass.cert.pass_id.into_array());
@@ -3016,6 +3028,7 @@ fn a_takeover_keeps_what_waited_longer_than_the_window() {
     // Both entries go at the invite's expiry plus the window: stop just short.
     let gone_at = invite.cert.expiry + w::WINDOW_BACK;
     while world.state(&a).time.owner_time + 5 * DAY < gone_at {
+        assert!(world.env.now.unwrap() < gone_at, "the inbox's time stopped");
         world.advance(DAY);
         world.change(&a, OwnerChange::AdvanceTime);
     }
