@@ -128,7 +128,7 @@ jobs:
           cargo test --release --locked --lib --features v1-transition
           tests::faults::invariants_hold_while_a_key_stays_unreadable -- --exact
 
-      - name: Run inbox integration tests
+      - name: Run inbox contract tests (contract feature on)
         run: cargo make test-inbox
 
       # Issue #198: the container contract is OUTSIDE the workspace (own
