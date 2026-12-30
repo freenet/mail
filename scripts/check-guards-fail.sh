@@ -469,7 +469,17 @@ dt "inbox v2: a reissue that expires earlier is still new" "$D/inbox_v2.rs" \
     'self.delivered >= self.expiry' a_lost_reissue_that_expires_earlier_is_sent_again
 dt "inbox v2: an expired pass's replacement is sent until it lands" "$D/inbox_v2.rs" \
     'established = e.reached_contact();' 'established = false;' \
-    a_lost_replacement_of_an_expired_pass_is_sent_until_it_lands,an_expired_pass_is_replaced_once_there_is_a_way_to_send_it
+    a_lost_replacement_of_an_expired_pass_is_sent_until_it_lands
+dt "inbox v2: a replacement that lapsed unseen is replaced and sent" "$D/inbox_v2.rs" \
+    'established = e.reached_contact();' 'established = e.delivered != 0;' \
+    a_replacement_that_lapsed_unseen_is_replaced_and_sent
+dt "inbox v2: a replaced pass nobody got is never pushed" "$D/inbox_v2.rs" \
+    'established = e.reached_contact();' 'established = true;' \
+    a_replaced_pass_nobody_was_seen_to_get_sends_nothing
+dt "inbox v2: a full ledger gives up lapsed passes" "$D/inbox_v2.rs" \
+    'prune_ledger(s, me, rec, owner_time, None, true)?;' \
+    'prune_ledger(s, me, rec, owner_time, None, false)?;' \
+    a_full_ledger_makes_room_from_lapsed_passes
 dt "inbox v2: a lapsed pass stays until it is replaced" "$D/inbox_v2.rs" \
     'dead && full' 'dead || full' \
     an_expired_pass_is_replaced_once_there_is_a_way_to_send_it,a_lapsed_pass_its_contact_had_goes_only_from_a_full_ledger
@@ -482,9 +492,9 @@ dt "inbox v2: the page cannot write the delegate's records" "$D/store.rs" \
 dt "inbox v2 jobs: a renewal reaches a contact never written to" "$D/inbox_jobs.rs" \
     'self.done.out.push(update(id, w::encode(&delta)));' 'let _ = (id, &delta);' \
     a_renewal_reaches_a_contact_who_is_never_written_to
-dt "inbox v2 jobs: a renewal never goes through quarantine" "$D/inbox_jobs.rs" \
-    'if sealed.admission != SendAdmission::Pass {' 'if false {' \
-    a_renewal_never_goes_through_quarantine
+dt "inbox v2 jobs: a renewal never goes through quarantine" "$D/inbox_v2.rs" \
+    'if pass_only && admission != SendAdmission::Pass {' 'if false {' \
+    a_renewal_never_goes_through_quarantine,an_expired_pass_is_replaced_once_there_is_a_way_to_send_it
 dt "inbox v2 jobs: a renewal not seen to land is sent again" "$D/inbox_jobs.rs" \
     '&& now < p.at + v2::RESEND_AFTER' '&& true' \
     a_renewal_that_does_not_land_is_sent_again

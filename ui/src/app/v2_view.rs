@@ -573,7 +573,7 @@ fn ContactRow(me: Addr, row: contacts::Row) -> Element {
         ),
         // The delegate keeps a lapsed pass until it can send its replacement.
         Issued::Live { expiry, .. } if *expiry <= now_secs() => (
-            format!("Their pass to you lapsed on {}. They get a new one when you next write, or sooner if you hold their pass.", day(*expiry)),
+            format!("Their pass to you lapsed on {}. They get a new one with your next message, if not before.", day(*expiry)),
             "lapsed",
         ),
         Issued::Live { expiry, .. } => (

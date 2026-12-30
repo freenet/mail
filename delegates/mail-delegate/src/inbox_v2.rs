@@ -1996,14 +1996,18 @@ pub fn seal_v2(
     let now = clock(s)?;
     let bind = to_cbor(&(to, &content, ghost_vk)).map_err(|e| fail(FailureCode::Internal, e))?;
     let mut rng = page_rng(s, "seal-v2", entropy, &bind)?;
-    let (sealed, reply_pass) = seal_to(s, &me, to, &state, content, ghost_vk, now, &mut rng)?;
+    let (sealed, reply_pass) =
+        seal_to(s, &me, to, &state, content, ghost_vk, false, now, &mut rng)?;
     // A renewed certificate riding on mail: the renew job reads back for it.
     note_sent(s, &me, &reply_pass, &sealed.id.0, now, false)?;
     Ok(Reply::SealedV2(sealed))
 }
 
 /// Seal `content` from `me` to the inbox `to` holding `state`. Returns the
-/// sealed message and the id of the reply pass it carries.
+/// sealed message and the id of the reply pass it carries. With `pass_only`
+/// (the renew job) it is refused, before the pass `to` has from `me` is
+/// renewed or replaced, unless a pass admits it: the ledger never holds a
+/// certificate made for a message nobody sends.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn seal_to(
     s: &mut Space<'_>,
@@ -2012,6 +2016,7 @@ pub(crate) fn seal_to(
     state: &InboxState,
     content: SealContent,
     ghost_vk: Option<Hash32>,
+    pass_only: bool,
     now: u64,
     rng: &mut MixRng,
 ) -> Result<(SealedV2, B16), Failure> {
@@ -2045,6 +2050,9 @@ pub(crate) fn seal_to(
             sent_time_for(now, owner_time, w::QUARANTINE_FORWARD),
         ),
     };
+    if pass_only && admission != SendAdmission::Pass {
+        return Err(fail(FailureCode::Refused, "no pass to this inbox admits"));
+    }
     let ghost_vk = match (admission, state.owner.quarantine) {
         (SendAdmission::Quarantine, QuarantineMode::RequireGhost { .. }) => Some(ByteArray::new(
             ghost_vk

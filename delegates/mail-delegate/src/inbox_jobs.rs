@@ -22,9 +22,9 @@
 //! A contact's inbox is found under our own Ghost Key master: senders use
 //! the production master, and a test network its own (§5.1).
 
+use freenet_mail_protocol::ItemKind;
 use freenet_mail_protocol::inbox_v2::{self as w, B24};
 use freenet_mail_protocol::{Addr, Failure, FailureCode, JobsRun, OwnerChange, SealContent};
-use freenet_mail_protocol::{ItemKind, SendAdmission};
 use freenet_stdlib::prelude::{
     ContractInstanceId, ContractKey, OutboundDelegateMsg, Parameters, StateDelta,
     UpdateContractRequest, UpdateData,
@@ -526,17 +526,15 @@ impl Renewing<'_> {
             &state,
             SealContent::PassUpdate,
             None,
+            true,
             now,
             &mut rng,
         );
         let (sealed, pass_id) = match sealed {
-            // A RequireGhost inbox with no pass of ours that admits: no pass.
+            // No pass of theirs admits: never through quarantine.
             Err(f) if f.code == FailureCode::Refused => return Ok(Some(now + v2::NO_PASS_RETRY)),
             other => other?,
         };
-        if sealed.admission != SendAdmission::Pass {
-            return Ok(Some(now + v2::NO_PASS_RETRY));
-        }
         v2::note_sent(s, me, &pass_id, &sealed.id.0, now, true)?;
         let message: w::Message =
             w::decode(&sealed.message).map_err(|e| fail(FailureCode::Internal, e))?;
