@@ -1080,14 +1080,43 @@ pub(crate) async fn publish_or_recover(identity: Identity, backed_up: bool) {
     }
 }
 
-/// The text shown when publishing a new or restored identity failed.
+/// List an identity restored from its recovery key or a backup file, and load
+/// its inbox. Unlike a new identity's, its inbox may well be on the network
+/// with mail waiting in it, so no empty one is published first: the contract
+/// checks incoming mail against the settings the node already holds, and an
+/// empty inbox with the default settings made it refuse the old inbox of an
+/// owner who had lowered the tier. If the node answers that there is none, the
+/// #288 self-heal publishes one, as on any later load.
+pub(crate) async fn restore(info: IdentityInfo) {
+    if info.confirmed {
+        crate::v2::owner::start(info.addr);
+    }
+    send_action(restore_action(info, cfg!(feature = "use-node")).await);
+}
+
+/// What [`restore`] hands to the node loop, or to the offline one, where the
+/// in-page delegate holds the identity and there is no inbox to look for.
+async fn restore_action(info: IdentityInfo, use_node: bool) -> NodeAction {
+    if use_node {
+        NodeAction::IdentityRestored {
+            loaded: Box::new(prepare(info).await),
+        }
+    } else {
+        NodeAction::CreateIdentity {
+            identity: Box::new(Identity::from_info(&info, crate::app::UserId::new())),
+            backed_up: true,
+        }
+    }
+}
+
+/// The text shown when publishing a new identity failed.
 fn publish_failure_text(alias: &str, error: &str) -> String {
     format!(
         "Couldn't finish setting up `{alias}`: {error}. It is saved, and its setup is retried automatically; if it doesn't appear, reload the page."
     )
 }
 
-/// Publish a new or restored identity ([`node_actions`]). Runs in a task; the
+/// Publish a new identity ([`node_actions`]). Runs in a task; the
 /// node work is handed to the node loop.
 pub(crate) async fn publish(identity: Identity, backed_up: bool) -> Result<(), DynError> {
     // Offline, the in-page delegate holds the identity and there is no node
@@ -1105,7 +1134,7 @@ pub(crate) async fn publish(identity: Identity, backed_up: bool) -> Result<(), D
     Ok(())
 }
 
-/// What the node loop does for a new or restored identity: PUT its v0.2.x
+/// What the node loop does for a new identity: PUT its v0.2.x
 /// inbox, then list the identity. The v0.2.x inbox is still needed: "Share
 /// address" gives its address, and importing a contact reads their keys from
 /// it. The v2 inbox is made by `v2::owner` ([`publish_or_recover`] starts it).
@@ -1192,6 +1221,22 @@ mod tests {
                 1
             )
         );
+    }
+
+    /// A restored identity's inbox may be on the network with mail in it, so
+    /// restoring only looks for it: an empty one PUT first made the contract
+    /// refuse the old one if its owner had lowered the tier.
+    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
+    #[test]
+    fn restoring_an_identity_publishes_nothing_before_looking_for_its_inbox() {
+        use futures::executor::block_on;
+        let (info, _) =
+            block_on(ops::create_identity("restore-action".into(), String::new())).unwrap();
+        let addr = info.addr;
+        match block_on(restore_action(info, true)) {
+            NodeAction::IdentityRestored { loaded } => assert_eq!(loaded.info.addr, addr),
+            other => panic!("unexpected action {other:?}"),
+        }
     }
 
     /// Mail to a new identity needs its v2 inbox, so that is started with the

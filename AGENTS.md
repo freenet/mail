@@ -804,9 +804,15 @@ the epoch (`inbox::initial_state_time`), so its settings lose to the migrated
 ones in whichever order the two arrive. Never sign an initial state with the
 current time. The date does not help the messages: the contract checks incoming
 messages against the settings it already holds, so an empty inbox stored first
-makes it refuse a migrated state with a message only the owner's settings allow
-(a verified sender without a token, or a tier below the default). The migration
-marker then stays set.
+can make it refuse the whole older one. The self-heal therefore publishes the
+lowest tier (`inbox::PLACEHOLDER_TIER`), which refuses no tier. A message from a
+verified sender without a token is still refused, and a migration's marker then
+stays set.
+
+**Restoring an identity** (`identity_store::restore`) publishes no inbox: it
+looks for the old one, which may hold mail, and only a NotFound leads to an
+empty one, through the same self-heal. No answer is never "none": the GET is
+repeated (`api::restored_inbox`), then the user is told to reload.
 
 **AFT contract migration (#251 improvement 3)**: same shape applied
 to the AFT token-allocation-record contract. `MigrationMarkers` carries

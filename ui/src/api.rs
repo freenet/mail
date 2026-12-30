@@ -1721,6 +1721,122 @@ mod identity_management {
     }
 }
 
+/// The first load of a restored identity's inbox. A restore is often the first
+/// thing done on a new node, which may not have joined the network yet: the node
+/// then answers the GET with an error that names no contract, or not at all. So
+/// the GET is sent again until something answers it, and the user is told if
+/// nothing did. No answer never counts as "there is no inbox".
+#[cfg_attr(not(feature = "use-node"), allow(dead_code))]
+mod restored_inbox {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+
+    use freenet_stdlib::prelude::ContractInstanceId;
+
+    /// How long each GET gets before the next one, and the last one before
+    /// giving up until the page is loaded again.
+    const WAITS_MS: [u32; 5] = [15_000, 30_000, 60_000, 120_000, 120_000];
+
+    thread_local! {
+        static UNANSWERED: RefCell<HashSet<ContractInstanceId>> = RefCell::new(HashSet::new());
+    }
+
+    /// The node sent this inbox's state, or said that there is none.
+    pub(super) fn answered(id: &ContractInstanceId) {
+        UNANSWERED.with(|u| u.borrow_mut().remove(id));
+    }
+
+    fn unanswered(id: &ContractInstanceId) -> bool {
+        UNANSWERED.with(|u| u.borrow().contains(id))
+    }
+
+    /// Wait for the answer to the GET already sent, calling `ask` for another
+    /// after each wait but the last. Whether `waiting` ended in time.
+    async fn ask_until_answered(waiting: impl Fn() -> bool, mut ask: impl AsyncFnMut()) -> bool {
+        for (i, ms) in WAITS_MS.into_iter().enumerate() {
+            crate::mail_delegate::ops::pause_ms(ms).await;
+            if !waiting() {
+                return true;
+            }
+            if i + 1 < WAITS_MS.len() {
+                ask().await;
+            }
+        }
+        false
+    }
+
+    /// The GET for `identity`'s inbox was just sent: see it through, in a task.
+    #[cfg(feature = "use-node")]
+    pub(super) fn follow_up(client: super::WebApiRequestClient, identity: crate::app::Identity) {
+        let key = match crate::inbox::inbox_key_for(&identity.ml_dsa_vk()) {
+            Ok(key) => key,
+            Err(e) => {
+                crate::log::error(format!("restored inbox key: {e}"), None);
+                return;
+            }
+        };
+        let id = *key.id();
+        UNANSWERED.with(|u| u.borrow_mut().insert(id));
+        crate::app::identity_store::spawn_detached(async move {
+            // Deleted meanwhile: nothing to load any more.
+            let listed = || crate::app::Identity::by_addr(&identity.addr);
+            let done = ask_until_answered(
+                || unanswered(&id) && listed().is_some(),
+                async || {
+                    crate::log::info(format!(
+                        "no answer yet about the restored inbox {key}: asking again"
+                    ));
+                    if let Err(e) =
+                        crate::inbox::InboxModel::get_state(&mut client.clone(), key).await
+                    {
+                        crate::log::error(format!("loading the restored inbox: {e}"), None);
+                    }
+                },
+            )
+            .await;
+            if !done && let Some(identity) = listed() {
+                crate::toast::push_toast_detached(
+                    format!(
+                        "Couldn't reach the inbox of `{}` yet, so mail waiting in it isn't shown. Reload the page to try again.",
+                        identity.alias()
+                    ),
+                    crate::toast::ToastLevel::Warning,
+                );
+            }
+        });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::cell::Cell;
+
+        #[test]
+        fn an_unanswered_load_is_repeated_until_answered() {
+            let id = ContractInstanceId::new([143; 32]);
+            let run = |answer_on: Option<usize>| {
+                UNANSWERED.with(|u| u.borrow_mut().insert(id));
+                let asked = Cell::new(0);
+                let done = futures::executor::block_on(ask_until_answered(
+                    || unanswered(&id),
+                    async || {
+                        asked.set(asked.get() + 1);
+                        if Some(asked.get()) == answer_on {
+                            answered(&id);
+                        }
+                    },
+                ));
+                (done, asked.get())
+            };
+            assert_eq!(run(Some(1)), (true, 1));
+            assert_eq!(run(Some(4)), (true, 4), "the last one is waited for too");
+            assert_eq!(run(None), (false, 4), "silence is never an answer");
+            answered(&id);
+            assert!(!unanswered(&id));
+        }
+    }
+}
+
 /// Await a settings change the mail delegate signs (`prepared`), then send
 /// it. In a task: the node loop delivers the delegate's answers, so it must
 /// never wait for one.
@@ -1757,6 +1873,7 @@ fn set_inbox_state(
     source: StateSource,
 ) {
     use crate::inbox::InboxModel;
+    restored_inbox::answered(key.id());
     // Release-visible: the live-node suite reads it as proof the node holds
     // this identity's inbox (#288 self-heal).
     crate::log::info(format!(
@@ -2231,12 +2348,31 @@ pub(crate) async fn node_comms(
                 )
                 .await;
             }
+            NodeAction::IdentityRestored { loaded } => {
+                let (addr, alias) = (loaded.info.addr, loaded.info.alias.clone());
+                identities_loaded(
+                    &mut client,
+                    vec![*loaded],
+                    _token_rec_to_id,
+                    user,
+                    login_controller,
+                    ab_gen,
+                )
+                .await;
+                // Restored from a recovery key or a backup file, so the user
+                // has one. Settings are stored by address, which the alias
+                // names only now that the identity is listed.
+                crate::app::login::record_backup_after_create(&alias, true);
+                if let Some(identity) = Identity::by_addr(&addr) {
+                    restored_inbox::follow_up(client, identity);
+                }
+            }
             NodeAction::CreateIdentity {
                 identity,
                 backed_up,
             } => {
                 // #185 / #186: the mail delegate already holds the keys (the
-                // create or restore answered before this action was sent),
+                // create answered before this action was sent),
                 // so surface the identity in the UI now, BEFORE waiting on
                 // any contract PUT acks. Inbox + AFT contracts derive
                 // deterministically from the keys and can be republished.
@@ -3930,6 +4066,7 @@ pub(crate) async fn node_comms(
                 if import_addr.is_some() {
                     contact_import::note_resolved(instance_id);
                 }
+                restored_inbox::answered(&instance_id);
                 let own_identity = InboxModel::contract_identity(&key);
                 let own_aft_identity = token_rec_to_id.get(&key).cloned();
                 // The tables hold a copy of the identity from when it loaded,
@@ -3980,7 +4117,7 @@ pub(crate) async fn node_comms(
                             let put = async {
                                 let state = crate::app::identity_store::initial_inbox_state(
                                     &identity,
-                                    identity.required_tier,
+                                    crate::inbox::PLACEHOLDER_TIER,
                                     identity.max_age_secs,
                                 )
                                 .await?;

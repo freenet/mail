@@ -940,13 +940,21 @@ async fn finish_sending_bypass(
 /// When the page's initial inbox state says it was last updated. The inbox
 /// contract keeps the settings with the newer time, and an initial state is
 /// also PUT where an inbox may exist that this node has not found: by the
-/// #288 self-heal, perhaps with a contract migration under way, and by a
+/// #288 self-heal, perhaps with a contract migration under way or just after a
 /// restore. So it is dated just after the epoch, before any settings an owner
 /// ever signed, and always loses to them. A microsecond per second, so that
 /// of two initial states the later one still wins.
 pub(crate) fn initial_state_time(now: DateTime<Utc>) -> DateTime<Utc> {
     DateTime::from_timestamp_micros(now.timestamp()).unwrap_or_default()
 }
+
+/// The tier of the empty inbox the #288 self-heal publishes: the lowest one.
+/// "Not found" does not prove that there is no inbox, and when the existing one
+/// arrives after all, the contract checks its messages against the settings the
+/// node already holds, before it takes over the newer settings. With any higher
+/// tier it would refuse the whole inbox of an owner who had chosen a lower one.
+/// If there was no inbox, the owner's next change in Settings replaces this.
+pub(crate) const PLACEHOLDER_TIER: Tier = Tier::Min1;
 
 /// Have the mail delegate sign a v1 inbox authority payload for `addr`, last
 /// updated `at`. Returns that time, truncated to the microseconds the payload
@@ -2282,6 +2290,31 @@ mod tests {
         assert!(initial_state_time(now) < initial_state_time(later));
         // Even centuries on it stays in 1970.
         assert!(initial_state_time(at(20_000_000_000)) < at(86_400));
+    }
+
+    /// The contract refuses a message below the tier it holds, so a placeholder
+    /// must hold the lowest one.
+    #[test]
+    fn no_tier_is_below_the_placeholders() {
+        for tier in [
+            Tier::Min1,
+            Tier::Min5,
+            Tier::Min10,
+            Tier::Min30,
+            Tier::Hour1,
+            Tier::Hour3,
+            Tier::Hour6,
+            Tier::Hour12,
+            Tier::Day1,
+            Tier::Day7,
+            Tier::Day15,
+            Tier::Day30,
+            Tier::Day90,
+            Tier::Day180,
+            Tier::Day365,
+        ] {
+            assert!(PLACEHOLDER_TIER <= tier, "{tier:?}");
+        }
     }
 
     /// `update_verified_bypass_prepare` with a single verified VK must flip

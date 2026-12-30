@@ -18,6 +18,8 @@
 #   scripts/run-isolated-nodes.sh up      # start both
 #   scripts/run-isolated-nodes.sh down    # stop both, keep data
 #   scripts/run-isolated-nodes.sh wipe    # stop + delete data dirs
+#   scripts/run-isolated-nodes.sh wipe-peer  # replace the running peer with a
+#                                         # new, empty one; the gateway stays up
 #   scripts/run-isolated-nodes.sh status  # show running pids + ports
 #
 # Environment overrides:
@@ -321,7 +323,8 @@ signal_recorded() {
     kill "-$sig" "$id" 2>/dev/null || true
 }
 
-down() {
+# stop_recorded <idfile...>: stop the nodes these files name.
+stop_recorded() {
     # Kill by the PIDs recorded at startup, never by matching a command line
     # across the machine: a prefix match on the iso root once killed a sibling
     # test run. Each recorded id is checked against the iso root first, so a
@@ -330,7 +333,7 @@ down() {
     # daemonized re-exec, child, or grandchild with it). Then check that what
     # we recorded is gone.
     local recorded=()
-    for idfile in "$GW_PGIDFILE" "$PEER_PGIDFILE" "$GW_PIDFILE" "$PEER_PIDFILE"; do
+    for idfile in "$@"; do
         if [ -f "$idfile" ]; then
             local id
             id=$(cat "$idfile")
@@ -362,6 +365,10 @@ down() {
         echo "error: recorded iso node processes still running after SIGKILL: ${alive[*]}" >&2
         return 1
     fi
+}
+
+down() {
+    stop_recorded "$GW_PGIDFILE" "$PEER_PGIDFILE" "$GW_PIDFILE" "$PEER_PIDFILE"
     # Nothing is killed by port, by open file or by command line: those reach
     # processes that are not ours. If something else still holds a port, say
     # so, and let `up` fail on the bind.
@@ -377,6 +384,17 @@ wipe() {
     echo "wiped $ROOT"
 }
 
+# The peer's user moves to a new computer: a new node with nothing on it, on
+# the same ports. Its old logs are kept.
+wipe_peer() {
+    check_ours
+    refuse_foreign_port "$PEER_PORT_WS" "$PEER_PIDFILE"
+    stop_recorded "$PEER_PGIDFILE" "$PEER_PIDFILE"
+    rm -rf "$PEER_HOME" "$PEER_DATA" "$PEER_CONFIG"
+    echo "wiped the peer under $ROOT"
+    up
+}
+
 status() {
     echo "--- ports ---"
     lsof -i :$GW_PORT_WS -i :$PEER_PORT_WS -P 2>/dev/null | grep LISTEN || echo "no node listening"
@@ -388,7 +406,8 @@ case "${1:-}" in
     up)     up ;;
     down)   down ;;
     wipe)   wipe ;;
+    wipe-peer) wipe_peer ;;
     status) status ;;
     check-ours) check_ours ;;
-    *)      echo "usage: $0 {up|down|wipe|status|check-ours}"; exit 1 ;;
+    *)      echo "usage: $0 {up|down|wipe|wipe-peer|status|check-ours}"; exit 1 ;;
 esac
