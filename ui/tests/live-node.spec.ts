@@ -2771,6 +2771,26 @@ async function composeAndSend(
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
 /**
+ * A wait for `page` to log that it holds the token record of the new identity
+ * `alias`; make it before creating the identity. The v0.2.x way of sending
+ * refuses to send until then, and the identity's row shows earlier.
+ */
+function tokenRecordLoaded(
+  page: import("@playwright/test").Page,
+  alias: string,
+): () => Promise<void> {
+  let loaded = false;
+  page.on("console", (m) => {
+    const line = m.text();
+    loaded ||= line.includes("AFT.set_identity_contract") && line.includes(`\`${alias}\``);
+  });
+  return () =>
+    expect
+      .poll(() => loaded, { message: `${alias}'s token record is loaded`, timeout: 120_000 })
+      .toBe(true);
+}
+
+/**
  * Create an identity with the given alias and wait for it to surface
  * in the home view. Tolerates the known race where the delegate
  * response lands after the create handler returns (see comment in the
@@ -2781,6 +2801,7 @@ async function createIdentity(
   alias: string,
 ) {
   const app = page.frameLocator("iframe#app");
+  const recordLoaded = tokenRecordLoaded(page, alias);
   // Topbar carries the brand name in both pre-login and the mailbox.
   await expect(app.locator(".brand-name").first()).toContainText(APP_NAME, {
     timeout: 60_000,
@@ -2807,6 +2828,7 @@ async function createIdentity(
       `${alias} should appear after reload fallback`,
     ).toBeVisible({ timeout: 30_000 });
   }
+  await recordLoaded();
 }
 
 type Box = { x: number; y: number; w: number; h: number };

@@ -130,8 +130,26 @@ async function brand(page: Page) {
   ).toContainText(APP_NAME, { timeout: 60_000 });
 }
 
+/**
+ * A wait for `page` to log that it holds the token record of the new identity
+ * `alias`; make it before creating the identity. The v0.2.x way of sending
+ * refuses to send until then, and the identity's row shows earlier.
+ */
+function tokenRecordLoaded(page: Page, alias: string): () => Promise<void> {
+  let loaded = false;
+  page.on("console", (m) => {
+    const line = m.text();
+    loaded ||= line.includes("AFT.set_identity_contract") && line.includes(`\`${alias}\``);
+  });
+  return () =>
+    expect
+      .poll(() => loaded, { message: `${alias}'s token record is loaded`, timeout: 120_000 })
+      .toBe(true);
+}
+
 async function createIdentity(page: Page, alias: string) {
   const app = page.frameLocator("iframe#app");
+  const recordLoaded = tokenRecordLoaded(page, alias);
   await brand(page);
   await app.locator('[data-testid="fm-id-create"]').click();
   await app.locator('[data-testid="fm-create-alias-input"]').fill(alias);
@@ -140,6 +158,7 @@ async function createIdentity(page: Page, alias: string) {
   await expect(
     app.locator(`[data-testid="fm-id-row"][data-alias="${alias}"]`),
   ).toBeVisible({ timeout: 30_000 });
+  await recordLoaded();
 }
 
 /** The share card of identity `alias`, read from the home view. */
