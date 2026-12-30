@@ -1654,23 +1654,13 @@ fn sign_usage(me: &Me, uses: impl IntoIterator<Item = Use>, v: u64) -> BTreeMap<
         .collect()
 }
 
-/// Whether `u` is an entry this identity signed for `id`, as the contract
-/// checked it: a page's state is not trusted to say a count is published.
-fn genuine_usage(me: &Me, id: &B16, u: &w::PassUsage, owner_version: u64) -> bool {
-    let bytes = w::usage_bytes(&me.addr.0, id, u.used, u.expiry, u.owner_version);
-    u.pass_id == *id
-        && u.owner_version <= owner_version
-        && me
-            .issuer
-            .verifying_key()
-            .verify_strict(&bytes, &ed25519_dalek::Signature::from_bytes(&u.sig))
-            .is_ok()
-}
-
 /// The counts to sign now, of the invites in `rec.usage_due`. `tombstones`
-/// and `owner_time` are what this update signs. An invite is due until
-/// `state` shows its whole count, or the contract would drop the entry as
-/// dead.
+/// and `owner_time` are what this update leaves in force; `sends_time` says
+/// that it carries that time. An invite is due until the node's copy
+/// (`from_node`) shows its whole count, or the contract would drop the entry
+/// as dead. A page's copy may hold an update the network lost, so it neither
+/// clears a count nor says by its time alone that a message is gone.
+#[allow(clippy::too_many_arguments)]
 fn due_usage(
     s: &Space<'_>,
     me: &Me,
@@ -1678,7 +1668,14 @@ fn due_usage(
     state: &InboxState,
     tombstones: &BTreeMap<B32, u64>,
     owner_time: u64,
+    sends_time: bool,
+    from_node: bool,
 ) -> Vec<Use> {
+    let gone_by = if from_node || sends_time {
+        owner_time
+    } else {
+        0
+    };
     let dead = |expiry: u64| expiry.saturating_add(w::WINDOW_BACK) <= owner_time;
     let count = |n: usize| u8::try_from(n).unwrap_or(u8::MAX);
     let live: BTreeSet<&B16> = state
@@ -1703,20 +1700,17 @@ fn due_usage(
             // One that will not read holds nothing else up: it stays due.
             _ => continue,
         };
-        let shown = state
-            .usage
-            .get(&id)
-            .filter(|u| genuine_usage(me, &id, u, state.owner.version))
-            .map_or(0, |u| u.used);
+        let shown = state.usage.get(&id).map_or(0, |u| u.used);
         // Uses the entry would not take yet are still to be counted.
         let waiting = rec.uncounted.values().any(|u| u.pass_id == id);
-        if (!waiting && shown >= count(e.drained.len())) || dead(e.max_expiry) {
+        let published = from_node && !waiting && shown >= count(e.drained.len());
+        if published || dead(e.max_expiry) {
             rec.usage_due.remove(&id);
             continue;
         }
         // The contract would cut it, and it would be signed on every update.
         let cut = live.len() >= w::MAX_USAGE && live.last().is_some_and(|last| id > **last);
-        let gone = gone(&e, tombstones, owner_time);
+        let gone = gone(&e, tombstones, gone_by);
         if gone > shown && !cut {
             out.push((id, gone, e.max_expiry));
         }
@@ -1985,7 +1979,17 @@ pub(crate) fn owner_update(
         prune_ledger(s, me, &mut rec, t, Some(PRUNE_PER_CALL))?;
     }
     let time = new_time.unwrap_or(held_time);
-    let usage = due_usage(s, me, &mut rec, state, &tombstones, time);
+    let sends_time = new_time.is_some();
+    let usage = due_usage(
+        s,
+        me,
+        &mut rec,
+        state,
+        &tombstones,
+        time,
+        sends_time,
+        from_node,
+    );
     let o = &state.owner;
     // A usage entry names an owner version, so it needs a new one even when
     // the time moves past its message and leaves no tombstone to sign.

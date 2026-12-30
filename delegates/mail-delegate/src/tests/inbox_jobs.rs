@@ -2775,6 +2775,17 @@ fn an_invites_use_with_the_tombstones_full_counts_what_left() {
     assert_eq!(delta.usage[&id].used, 1);
     world.inboxes.insert(a, real);
 
+    // At the last time that still admits the one that stayed, it does stay,
+    // and is not counted.
+    let mut edge = world.clone();
+    let sent = edge.state(&a).messages.values().next().unwrap().sent_time;
+    edge.env.now = Some(sent + w::WINDOW_BACK);
+    let u = edge.update(&a, OwnerChange::AdvanceTime).unwrap();
+    edge.publish(&a, &u.update.unwrap());
+    assert_eq!(edge.state(&a).time.owner_time, sent + w::WINDOW_BACK);
+    assert_eq!(edge.state(&a).messages.len(), 1);
+    assert_eq!(used(&edge, &a, &id), Some(1));
+
     // Once the window is past the one that stayed, all of it is counted.
     world.advance(3 * DAY);
     settle(&mut world);
@@ -2804,6 +2815,141 @@ fn a_page_cannot_say_a_use_is_published() {
     world.inboxes.insert(a, real);
     settle(&mut world);
     assert_eq!(used(&world, &a, &id), Some(1));
+}
+
+/// Nor is its copy with a lost update merged in, where every signature is
+/// genuine: only the node's copy shows what the network holds.
+#[test]
+fn a_page_with_a_lost_update_does_not_say_its_use_is_published() {
+    let (mut world, a, c, id) = with_invite(1);
+    assert!(world.send(&c, &a, "by invite").1);
+    let real = world.inboxes[&a].clone();
+    let lost = world.update(&a, OwnerChange::Drain).unwrap();
+    world.publish(&a, &lost.update.unwrap());
+    assert_eq!(used(&world, &a, &id), Some(1));
+    world.update(&a, OwnerChange::Drain).unwrap();
+    world.inboxes.insert(a, real);
+    settle(&mut world);
+    assert_eq!(used(&world, &a, &id), Some(1));
+    assert!(world.record(&a).usage_due.is_empty());
+}
+
+/// A page's copy may be at a time the network never got. A message only that
+/// time drops is still in the inbox, so it is not counted yet: counted, it
+/// would take two of the invite's places.
+#[test]
+fn a_use_never_rests_on_a_time_only_the_page_has() {
+    let (mut world, a, c, id) = with_invite(2);
+    assert!(world.send(&c, &a, "first").1);
+    world.advance(3 * DAY + 13 * 3600);
+    let real = world.inboxes[&a].clone();
+    let lost = world.update(&a, OwnerChange::AdvanceTime).unwrap();
+    let mut lost: InboxDelta = w::decode(&lost.update.unwrap()).unwrap();
+    lost.usage.clear();
+    world.publish(&a, &w::encode(&lost));
+    assert!(world.state(&a).messages.is_empty());
+    let u = world.update(&a, OwnerChange::Drain).unwrap();
+    world.inboxes.insert(a, real);
+    if let Some(delta) = u.update {
+        world.publish(&a, &delta);
+    }
+    assert_eq!(world.state(&a).messages.len(), 1);
+    assert_eq!(used(&world, &a, &id), None);
+    assert!(send_unaware_of_usage(&mut world, &c, &a, "second"));
+    assert_eq!(world.state(&a).messages.len(), 2, "none was dropped");
+    settle(&mut world);
+    assert_eq!(texts(&world.inbound(&a)), ["first", "second"]);
+    assert_eq!(used(&world, &a, &id), Some(2));
+}
+
+/// A due invite whose ledger entry reads as absent, though the index lists
+/// it, stays due.
+#[test]
+fn a_due_use_outlives_a_ledger_entry_that_reads_as_absent() {
+    let (mut world, a, c, id) = with_invite(1);
+    assert!(world.send(&c, &a, "by invite").1);
+    // Counted in the ledger, the update lost.
+    world.update(&a, OwnerChange::Drain).unwrap();
+    assert!(world.record(&a).uncounted.is_empty());
+    let at = v2::item(freenet_mail_protocol::ItemKind::PassLedger, &a, &id[..]);
+    let key = crate::store::Space::new(&mut world.env, Origin([PROD; 32]))
+        .full_key(&crate::store::item_rel(&at));
+    world.env.faults = Some(Faults::blind(&String::from_utf8(key).unwrap()));
+    settle(&mut world);
+    assert_eq!(used(&world, &a, &id), None);
+    world.env.faults = None;
+    settle(&mut world);
+    assert_eq!(used(&world, &a, &id), Some(1));
+}
+
+/// One run of the jobs over a faulty host that also loses every third update,
+/// with a spent invite's mail waiting and the time moving past it. The count
+/// published is never more than the messages that left the inbox, and once
+/// the host heals it is all of them.
+fn job_invite_run(base: &World, a: &Addr, id: &w::B16, faults: Faults) -> Result<(), String> {
+    let sent = base.state(a).messages.len();
+    let mut world = base.clone();
+    world.env.faults = Some(faults);
+    for call in 0..12 {
+        let before = world.inboxes.clone();
+        run(&mut world, PAGE);
+        if call % 3 == 0 {
+            world.inboxes = before;
+        }
+        let left = sent - world.state(a).messages.len();
+        let count = used(&world, a, id).unwrap_or(0);
+        if usize::from(count) > left {
+            return Err(format!(
+                "run {call}: counted {count}, {left} left the inbox"
+            ));
+        }
+        world.advance(12 * 3600);
+    }
+    world.env.faults = None;
+    settle(&mut world);
+    let rec = world.record(a);
+    if !rec.uncounted.is_empty() || !rec.usage_due.is_empty() {
+        return Err("a use still waits after healing".into());
+    }
+    match used(&world, a, id) {
+        Some(n) if usize::from(n) == sent => Ok(()),
+        n => Err(format!("counted {n:?} of {sent}")),
+    }
+}
+
+/// No fault makes an invite admit more than it should: takes the drain
+/// sweep's `JOB_DRAIN_*` settings, with some keys unreadable by default.
+#[test]
+fn an_invites_uses_are_all_counted_over_a_faulty_host() {
+    let mut world = World::new();
+    let a = world.identity("alice");
+    let c = world.identity("carol");
+    let invite = world.issue(&a, None, Some(3));
+    let id = invite.cert.pass_id;
+    hold(&mut world, &c, invite.clone());
+    assert!(world.send(&c, &a, "one").1);
+    assert!(world.send(&c, &a, "two").1);
+    let junk = junk_by(&world, &a, &invite, 1);
+    assert!(deliver(&mut world, &a, junk));
+    let seeds = env_or("JOB_DRAIN_SEEDS", 40);
+    let rate = env_or("JOB_DRAIN_RATE", 60) as u32;
+    let blind = env_or("JOB_DRAIN_BLIND", 20) as u32;
+    let from = env_or("JOB_DRAIN_FROM", 1);
+    let failures: Vec<String> = (from..from + seeds)
+        .filter_map(|seed| {
+            let faults = Faults::seeded_with_blindness(seed, rate, blind);
+            let run = job_invite_run(&world, &a, &id, faults);
+            run.err().map(|e| format!("seed {seed}: {e}"))
+        })
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{}",
+        failures.join(
+            "
+"
+        )
+    );
 }
 
 /// A count not seen published goes out on the next run, even with no mail

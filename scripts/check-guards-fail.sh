@@ -455,7 +455,7 @@ dt "inbox v2: an invite's use is due until the inbox shows it" "$D/inbox_v2.rs" 
     'rec.usage_due.extend(&drained.usage);' 'rec.usage_due = drained.usage.clone();' \
     an_invites_use_is_published_again_when_its_update_was_lost
 dt "inbox v2: an invite's use counts only what left the inbox" "$D/inbox_v2.rs" \
-    'let gone = gone(&e, tombstones, owner_time);' 'let gone = count(e.drained.len());' \
+    'let gone = gone(&e, tombstones, gone_by);' 'let gone = count(e.drained.len());' \
     an_invites_use_waits_for_the_message_it_counts_to_leave,an_invites_use_with_the_tombstones_full_counts_what_left
 dt "inbox v2: a use the full usage set cuts is not signed" "$D/inbox_v2.rs" \
     'if gone > shown && !cut {' 'if gone > shown {' \
@@ -482,7 +482,7 @@ dt "inbox v2: republishing carries no more uses than the contract takes" "$D/inb
     'used.into_iter().take(w::MAX_USAGE)' 'used' \
     an_update_carries_no_more_uses_than_the_contract_takes
 dt "inbox v2: a use its ledger entry would not take stays due" "$D/inbox_v2.rs" \
-    'if (!waiting && shown >=' 'if ((true || !waiting) && shown >=' \
+    'from_node && !waiting && shown' 'from_node && shown' \
     an_invites_use_outlives_a_ledger_that_fails
 dt "inbox v2: republishing keeps the invites' uses" "$D/inbox_v2.rs" \
     '            if gone > 0 {' '            if false && gone > 0 {' \
@@ -490,11 +490,22 @@ dt "inbox v2: republishing keeps the invites' uses" "$D/inbox_v2.rs" \
 dt "inbox v2: an update carries no more uses than the contract takes" "$D/inbox_v2.rs" \
     'if out.len() == w::MAX_USAGE {' 'if false {' \
     an_update_carries_no_more_uses_than_the_contract_takes
-dt "inbox v2: a page's usage entry is checked before it counts as published" "$D/inbox_v2.rs" \
-    '.filter(|u| genuine_usage(me, &id, u, state.owner.version))' '' \
-    a_page_cannot_say_a_use_is_published
+dt "inbox v2: a page's state never says a use is published" "$D/inbox_v2.rs" \
+    'from_node && !waiting && shown' '!waiting && shown' \
+    a_page_cannot_say_a_use_is_published,a_page_with_a_lost_update_does_not_say_its_use_is_published
+dt "inbox v2: a due use outlives a ledger entry that reads as absent" "$D/inbox_v2.rs" \
+    'Ok(false)) => {
+                rec.usage_due.remove(&id);' 'Ok(_)) => {
+                rec.usage_due.remove(&id);' \
+    a_due_use_outlives_a_ledger_entry_that_reads_as_absent
+dt "inbox v2: a use never rests on a time only the page has" "$D/inbox_v2.rs" \
+    'if from_node || sends_time {' 'if true || from_node || sends_time {' \
+    a_use_never_rests_on_a_time_only_the_page_has
+dt "inbox v2: a message at the edge of the window is not counted as gone" "$D/inbox_v2.rs" \
+    'sent.saturating_add(w::WINDOW_BACK) < owner_time' 'sent.saturating_add(w::WINDOW_BACK) <= owner_time' \
+    an_invites_use_with_the_tombstones_full_counts_what_left
 dt "inbox v2: a dead invite's use is not signed" "$D/inbox_v2.rs" \
-    '|| dead(e.max_expiry) {' '{' \
+    'if published || dead(e.max_expiry) {' 'if published {' \
     a_dead_or_missing_invite_is_due_no_more
 dt "inbox v2: an unreadable ledger entry never holds the time back" "$D/inbox_v2.rs" \
     'let Ok(Some((generation, e))) = load::<LedgerEntry>(s, &at) else {' \

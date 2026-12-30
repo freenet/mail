@@ -172,7 +172,9 @@ recovery-key codec. Its encoding is pinned per variant in
   usage set would cut it. The admission decides what is a use, so a message that
   does not open is one too. A ledger entry that fails to read or write never
   holds a message in the inbox: its uses wait in `InboxRecord.uncounted`.
-  `RepublishInboxV2` signs the counts again from the ledger.
+  `RepublishInboxV2` signs the counts again from the ledger. Only the node's
+  copy of the inbox clears `usage_due`: a page's may hold an update the network
+  never got.
   `SealV2` picks the admission (held pass, owner, quarantine), clamps
   `sent_time` into the recipient's window, and reports a lapsed pass or a full
   queue; the caller reads the inbox back, since a filtered update is not an
