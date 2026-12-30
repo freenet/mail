@@ -2767,6 +2767,89 @@ fn a_use_the_full_usage_set_would_cut_is_not_signed_again() {
     }
 }
 
+/// A takeover days after the inbox last moved its time: mail that waited,
+/// and the revocation and usage entry near their end, are all still in the
+/// state it returns, which the contract accepts as a PUT. The time moves only
+/// with the drains that follow, so the restored node gets the mail.
+#[test]
+fn a_takeover_keeps_what_waited_longer_than_the_window() {
+    let (mut world, mut other, a, b) = alice_on_two_nodes();
+    let c = world.identity_in("carol", BOB_NODE);
+    let invite = world.issue(&a, None, Some(3));
+    world
+        .call_as(
+            &c,
+            Op::HoldPass {
+                addr: c,
+                pass: invite.clone(),
+            },
+        )
+        .unwrap();
+    assert!(world.send(&c, &a, "by invite").1);
+    world.change(&a, OwnerChange::Drain);
+    world.change(
+        &a,
+        OwnerChange::Revoke {
+            pass_id: freenet_mail_protocol::PassId(*invite.cert.pass_id),
+        },
+    );
+    // Both entries go at the invite's expiry plus the window: stop just short.
+    let gone_at = invite.cert.expiry + w::WINDOW_BACK;
+    while world.state(&a).time.owner_time + 5 * DAY < gone_at {
+        world.advance(DAY);
+        world.change(&a, OwnerChange::AdvanceTime);
+    }
+    let (waiting, landed) = world.send(&b, &a, "waiting");
+    assert!(landed);
+    let before = world.state(&a);
+    assert!(before.revoked.contains_key(&invite.cert.pass_id));
+    assert!(before.usage.contains_key(&invite.cert.pass_id));
+
+    // Alice's first node is gone; she restores on another days later.
+    world.advance(6 * DAY);
+    let now = world.env.now.unwrap();
+    assert!(now > waiting.sent_time + w::WINDOW_BACK && now > gone_at);
+    other.now = world.env.now;
+    let Ok(Reply::InboxV2State(taken)) = call(
+        &mut other,
+        PROD,
+        Op::CreateInboxV2 {
+            addr: a,
+            ghost_master: Hash32(world.master),
+            existing: Some(ByteBuf::from(world.inboxes[&a].clone())),
+        },
+    ) else {
+        panic!("take over");
+    };
+    assert!(
+        freenet_email_inbox_v2::is_valid(&Rules::V1, &world.params(&a), &taken),
+        "the node refuses the PUT"
+    );
+    let merged = apply(
+        &Rules::V1,
+        &world.params(&a),
+        &world.inboxes[&a],
+        vec![UpdateData::State(
+            WrappedState::new(taken.into_vec()).into(),
+        )],
+    )
+    .expect("the contract accepts the taken-over state");
+    world.inboxes.insert(a, merged);
+    let after = world.state(&a);
+    assert_eq!(after.owner.version, before.owner.version + 1);
+    assert_eq!(after.messages, before.messages);
+    assert_eq!(after.revoked, before.revoked);
+    assert_eq!(after.usage, before.usage);
+    assert_eq!(after.time.owner_time, before.time.owner_time);
+
+    // The restored node's own runs drain it, then move the time.
+    world.env = other;
+    assert_eq!(world.record(&a).max_owner_time, before.time.owner_time);
+    settle(&mut world);
+    assert_eq!(texts(&world.inbound(&a)), ["waiting"]);
+    assert!(world.state(&a).time.owner_time > before.time.owner_time);
+}
+
 /// Decision 25, a higher version: another node signed past this one. The
 /// delegate notes it before its own drain signs past it, so a background
 /// drain that runs first (every tab closed) does not hide it, and a later

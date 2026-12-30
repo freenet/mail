@@ -380,6 +380,10 @@ dt "inbox v2: republishing keeps the revocations" "$D/inbox_v2.rs" \
 dt "inbox v2: republishing fails on an unreadable ledger entry" "$D/inbox_v2.rs" \
     'if crate::handlers::listed_but_unreadable(s, &at)? {' 'if false {' \
     a_republish_over_an_unreadable_revoked_ledger_entry_fails_closed
+dt "inbox v2: a takeover leaves the time where it was" "$D/inbox_v2.rs" \
+    'rec.max_owner_time = state.time.owner_time;' \
+    'rec.max_owner_time = guarded_time(state.time.owner_time, now);' \
+    a_takeover_keeps_what_waited_longer_than_the_window
 dt "inbox v2: a takeover records the tombstones it took over" "$D/inbox_v2.rs" \
     '            rec.tombstones = state.owner.tombstones.clone();' '' \
     a_takeover_signed_again_keeps_the_tombstones_it_took_over

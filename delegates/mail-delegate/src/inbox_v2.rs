@@ -508,7 +508,10 @@ pub fn create_inbox(
         Some(bytes) => {
             let state = own_state(&me, bytes)?;
             rec.max_version = next_version(state.owner.version)?;
-            rec.max_owner_time = guarded_time(state.time.owner_time, now);
+            // The time stays: moved here, it would drop mail nobody has
+            // drained, and the contract refuses a state holding anything its
+            // time no longer admits. The clock job moves it, draining first.
+            rec.max_owner_time = state.time.owner_time;
             rec.pass_epoch = state.owner.pass_epoch;
             rec.prev_epoch_until = state.owner.prev_epoch_until;
             rec.quarantine = state.owner.quarantine;
