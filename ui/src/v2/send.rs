@@ -210,7 +210,7 @@ async fn send_waiting(
             Ok(Got::State(s)) => s,
             Ok(Got::Missing) => {
                 return Outcome::NotDelivered(NotDelivered::Unreachable(
-                    "there is no inbox at this address on the network".into(),
+                    super::contacts::no_inbox(&to),
                 ));
             }
             Err(e) => return Outcome::NotDelivered(NotDelivered::Unreachable(e.to_string())),
@@ -399,7 +399,7 @@ async fn read_back(to: &Addr, id: &[u8; 32]) -> bool {
     false
 }
 
-/// The safeguards a send to a v1 recipient passes, for a v2 recipient `to`:
+/// The safeguards a send to `to` passes, which the To field names as `typed`:
 /// mail goes to the address recorded when the recipient was chosen (a draft
 /// whose name now names another key is refused, not sent to the new key), and
 /// "Require known key to send" refuses a contact the user has not verified.
@@ -411,6 +411,7 @@ pub(crate) fn check_recipient(
     to: &Addr,
 ) -> Result<(), String> {
     use crate::app::address_book;
+    let typed = typed.trim();
     let named = address_book::lookup(typed).or_else(|| address_book::lookup_by_bs58(typed));
     let (verified, own) = if chosen.is_some() || ambiguous || named.is_some() {
         let recipient = address_book::resolve_for_send(typed, chosen, ambiguous)?;

@@ -43,8 +43,14 @@ PROBE_MARKER="freenet-mail:e2e-probe-built-in"
 # real-node test, which sets FREENET_TEST_GHOST_ISO=1 for its publish to the
 # harness's own nodes. The variable is read only with --absent.
 GHOST_MARKER="freenet-mail:test-ghost-master-built-in"
+# In the WASM only with the UI's `v1-transition` feature (ui/src/v2/mod.rs):
+# Compose sends the v0.2.x way, which a release's mail delegate refuses, so
+# mail to contacts carried over from v0.2.x would never leave. Refused for
+# production only: a test publish's delegate still has that way.
+V1_SEND_MARKER="freenet-mail:v1-send-built-in"
 
 found=0
+v1_send=0
 while IFS= read -r -d '' file; do
     found=$((found + 1))
     if grep -a -q -F -- "$PROBE_MARKER" "$file" \
@@ -59,6 +65,12 @@ while IFS= read -r -d '' file; do
         echo "       No publish may carry it. Unset the variable and rebuild." >&2
         exit 1
     fi
+    # Not final yet, so a build that also has scrub off is told both.
+    if [ "$ABSENT" -eq 0 ] && grep -a -q -F -- "$V1_SEND_MARKER" "$file"; then
+        echo "error: $file sends mail the v0.2.x way: it was built with FREENET_UI_FEATURES=v1-transition." >&2
+        echo "       A release's delegate refuses that. Unset the variable and rebuild." >&2
+        v1_send=1
+    fi
     if [ "$ABSENT" -eq 1 ]; then
         if grep -a -q -F -- "$MARKER" "$file"; then
             echo "error: $file has scrub: it was built with FREENET_MAIL_SCRUB=1." >&2
@@ -71,6 +83,7 @@ while IFS= read -r -d '' file; do
         exit 1
     fi
 done < <(find "$DIR" -type f -name '*.wasm' -print0 2>/dev/null)
+if [ "$v1_send" -eq 1 ]; then exit 1; fi
 if [ "$found" -eq 0 ]; then
     echo "error: no WASM under $DIR to check for scrub" >&2
     exit 1

@@ -80,6 +80,22 @@ async function clickSend(page: Page) {
   await page.locator('[data-testid="fm-send"]').click();
 }
 
+// Helper: accept the sender of the message `subject`, which waits in the active
+// identity's new-contacts queue. A first message goes there, one from another
+// of your own identities included; after this their mail goes to the inbox.
+async function acceptNewContact(page: Page, subject: string) {
+  await page.locator('[data-testid="fm-settings-btn"]').click();
+  await page.locator('[data-testid="fm-settings-shell"]').waitFor({ timeout: 5_000 });
+  await page
+    .locator('[data-testid="fm-settings-nav-item"][data-screen="address"]')
+    .click();
+  const row = page.locator('[data-testid="fm-v2-queue-row"]', { hasText: subject });
+  await row.locator('[data-testid="fm-v2-queue-accept"]').click({ timeout: 30_000 });
+  await row.locator('[data-testid="fm-v2-queue-confirm"]').click();
+  await expect(row).toHaveCount(0, { timeout: 30_000 });
+  await page.locator('[data-testid="fm-settings-back"]').click();
+}
+
 // ─── Tests ─────────────────────────────────────────────────────────────────
 
 test.describe("Identity list", () => {
@@ -343,8 +359,9 @@ test.describe("Send returns to inbox view (regression: spawn_forever)", () => {
 //
 // #290 FIXED: toast.rs::push_toast now starts the TTL timer with
 // dioxus_core::spawn_forever, so it survives the compose sheet unmounting on
-// navigate-away. The 'Sent' toast auto-dismisses after its TTL. This guards
-// the fix — it fails if the timer is ever re-tied to a component scope.
+// navigate-away. This guards the fix — it fails if the timer is ever re-tied to
+// a component scope. The toast is now the one that reports the outcome
+// ("Delivered to ..."), once the inbox has been read back.
 test.describe("'Sent' toast auto-dismisses after send (#290)", () => {
   test("the success toast disappears on its own after its TTL", async ({
     page,
@@ -355,17 +372,17 @@ test.describe("'Sent' toast auto-dismisses after send (#290)", () => {
     await openCompose(page);
 
     // Own-identity send (address1 → address2 are both seeded identities) so
-    // verification is bypassed and the green "Sent" toast fires.
+    // verification is bypassed and the green "Delivered" toast fires.
     await fillCompose(page, "address2", "toast dismiss check", "body");
     await clickSend(page);
 
     const toast = page
       .locator('[data-testid="fm-toast"]')
-      .filter({ hasText: "Sent" });
+      .filter({ hasText: "Delivered to address2" });
 
     // The toast appears on send.
-    await expect(toast, "'Sent' toast shows after send (#290)").toBeVisible({
-      timeout: 5_000,
+    await expect(toast, "the success toast shows after send (#290)").toBeVisible({
+      timeout: 30_000,
     });
 
     // Success TTL is 2.2s (toast.rs::ttl_ms). Give a generous margin: if the
@@ -373,7 +390,7 @@ test.describe("'Sent' toast auto-dismisses after send (#290)", () => {
     // 6s. If it was cancelled on unmount (the bug), it sticks indefinitely.
     await expect(
       toast,
-      "'Sent' toast must auto-dismiss after its TTL (#290)",
+      "the success toast must auto-dismiss after its TTL (#290)",
     ).toHaveCount(0, { timeout: 6_000 });
   });
 });
@@ -448,7 +465,8 @@ test.describe("Multi-turn cross-inbox messaging", () => {
     await expect(page.getByText("Ian Clarke")).toBeVisible();
     await expect(page.getByText("Re: design review")).toBeVisible();
 
-    // The message from address1 should now appear.
+    // The message from address1 should now appear, once they are accepted.
+    await acceptNewContact(page, "Hello from address1");
     await expect(page.getByText("Hello from address1")).toBeVisible();
 
     // Reply: address2 → address1. (We skip opening the received message
@@ -506,10 +524,9 @@ test.describe("Multi-turn cross-inbox messaging", () => {
 //
 // This test exercises a genuine 2-user exchange that DOES thread, by driving
 // the replies through the per-message Reply button (which carries the parent's
-// thread_id forward via thread_reply_prefill in ui/src/app.rs). The offline
-// example-data delivery map (MOCK_SENT_MESSAGES) propagates thread_id /
-// in_reply_to / quoted_excerpt into the recipient's mailbox (ui/src/app.rs
-// ~485-490), so threaded messages re-surface on the receiving identity.
+// thread_id forward via thread_reply_prefill in ui/src/app.rs). The mail goes
+// through the page's model of the v2 inboxes, with its thread_id, in_reply_to
+// and quoted_excerpt.
 //
 // Why we assert on the RECEIVING side only: a sent message is stashed solely to
 // the Sent folder and never folded into the sender's own inbox Vec, which is
@@ -553,9 +570,8 @@ test.describe("Cross-identity threaded back-and-forth (#270)", () => {
 
   test("cross-identity Reply continues the conversation thread (not a new top-level message)", async ({
     page,
-  }, testInfo) => {
-    // What this proves end-to-end across two identities, within the limits of
-    // the offline mock mailbox:
+  }) => {
+    // What this proves end-to-end across two identities:
     //   - address1 opens a thread and replies to address2 via the per-row
     //     Reply button (carries the parent thread_id forward), NOT a fresh
     //     compose (which mints a new thread_id);
@@ -566,33 +582,10 @@ test.describe("Cross-identity threaded back-and-forth (#270)", () => {
     //   - the reply body carries no legacy "> " quote text (#270 dropped the
     //     text-prefix hack in favour of the structured quote chip).
     //
-    // KNOWN LIMITATION (documented, not asserted): the offline mock mailbox
-    // drains per-alias on load (ui/src/app.rs:690 `map.remove(&alias)`), and a
-    // sender's own sent message never enters their own inbox Vec (only the
-    // Sent folder; the inbox `Message` type has no recipient field, see
-    // app.rs:814). So no single identity's inbox ever accumulates BOTH halves
-    // of a live back-and-forth in one load — the ">=2 messages fold into one
-    // group" path is exercised by the seeded thread + the unit test
-    // `chronological_interleave_of_sent_and_received`, not here. Real-node
-    // multi-arrival grouping is deferred to live-node.spec.ts / CI.
-    // #287 (one-sided thread render) and #270 (back-and-forth grouping)
-    // are both CLOSED — the grouping key is normalized to subject-only
-    // (guarded by threads.spec.ts) so both halves fold into one group when
-    // they share an inbox. What remains is an offline-harness limitation,
-    // not a product bug: the mock mailbox drains per-alias on load and a
-    // sender's own sent message never enters that sender's inbox Vec, so no
-    // single identity's inbox accumulates BOTH halves in one offline load.
-    // The ">=2 messages fold into one group" path is therefore exercised by
-    // the seeded thread + unit tests here, and the real multi-arrival fold
-    // by live-node.spec.ts — neither blocked on any open issue.
-    testInfo.annotations.push({
-      type: "known-limitation",
-      description:
-        "Offline-harness only (not a product bug; #270/#287 closed): the mock " +
-        "mailbox drains per-alias on load and sender-side sent messages don't " +
-        "enter the sender's own inbox, so multi-arrival fold is covered by the " +
-        "seeded thread + unit tests here and by live-node.spec.ts, not this spec.",
-    });
+    // Not asserted here: a sender's own message never enters their inbox list,
+    // only Sent, so "two messages fold into one group" is covered by the seeded
+    // thread in threads.spec.ts, the unit test
+    // `chronological_interleave_of_sent_and_received` and live-node.spec.ts.
 
     await page.goto("/");
     await waitForApp(page);
@@ -611,6 +604,7 @@ test.describe("Cross-identity threaded back-and-forth (#270)", () => {
 
     // ── address2 receives it, opens the thread, REPLIES via the Reply button.
     await selectIdentity(page, "address2");
+    await acceptNewContact(page, subject);
     await expect(page.getByText("Kicking off the thread.")).toBeVisible({
       timeout: 10_000,
     });

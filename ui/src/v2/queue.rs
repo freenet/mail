@@ -3,8 +3,9 @@
 //! accepts the sender, which sends them a pass (a silent system message
 //! carrying it), or drops the message.
 //!
-//! A message waits here while its sender holds no live pass from this
-//! identity and the owner has not accepted it. Accepted messages are recorded
+//! A message waits here while its sender has no pass from this identity (a
+//! contact whose pass lapsed, and was not replaced yet, still counts as having
+//! one) and the owner has not accepted it. Accepted messages are recorded
 //! in the identity's settings item, so one stays in the inbox after a later
 //! revocation; a revoked sender's new mail comes back here.
 
@@ -152,7 +153,13 @@ pub(crate) async fn accept(identity: Addr, m: &Inbound, petname: &str) -> Result
         .collect();
     note_accepted(identity, &theirs).await?;
     let mut said = format!("Accepted {name}: their mail now goes straight to your inbox.");
-    if contacts::by_addr(&m.from).is_none() {
+    // One carried over from v0.2.x is added again, for the label they gave:
+    // `add` keeps the contact it finds, name, keys and verification.
+    let known = contacts::by_addr(&m.from);
+    let noted = known
+        .as_ref()
+        .is_some_and(|c| crate::app::contact_store::v2_notes(&c.ml_dsa_vk_bytes).is_some());
+    if !noted {
         let address = crate::address::display(&m.from.0);
         // The petname the user gave, never their label unasked (M2): with
         // none, the start of their address. Their label is kept beside it,
@@ -178,6 +185,9 @@ pub(crate) async fn accept(identity: Addr, m: &Inbound, petname: &str) -> Result
                 for w in &a.warnings {
                     said.push_str(&format!(" Note: {} {w}.", a.name));
                 }
+            }
+            Err(e) if known.is_some() => {
+                said.push_str(&format!(" The name they gave could not be kept: {e}"))
             }
             Err(e) => said.push_str(&format!(" They could not be added to your contacts: {e}")),
         }

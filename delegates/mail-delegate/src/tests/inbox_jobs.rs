@@ -205,6 +205,389 @@ fn a_renewal_that_does_not_land_is_sent_again() {
     assert!(done.pending.is_none());
 }
 
+/// Alice and Bob a day after an emergency bump of Alice's, at a moment where
+/// Alice's `step` draws a reissued certificate that expires no later than the
+/// one Bob had. Returns that world after `step`, the pass id and Bob's inbox
+/// as it was before.
+fn reissued_with_an_earlier_expiry(
+    step: impl Fn(&mut World, &Addr, &Addr),
+) -> (World, Addr, Addr, w::B16, Vec<u8>) {
+    let mut base = World::new();
+    let a = base.identity("alice");
+    let b = base.identity("bob");
+    let pass = base.issue(&a, Some(b), None);
+    hold(&mut base, &b, pass.clone());
+    base.send(&b, &a, "hello");
+    settle(&mut base);
+    let id = pass.cert.pass_id;
+    base.advance(DAY);
+    base.change(&a, OwnerChange::BumpEpoch { emergency: true });
+    let bob_before = base.inboxes[&b].clone();
+    // A job draws the lifetime from the time, a page's call from its entropy:
+    // look for a short enough one.
+    for _ in 0..64 {
+        base.advance(1);
+        base.entropy();
+        let mut world = base.clone();
+        step(&mut world, &a, &b);
+        let e = world.ledger(&a, id.as_slice());
+        assert_eq!(e.epoch, 2, "reissued");
+        if e.expiry <= pass.cert.expiry {
+            return (world, a, b, id, bob_before);
+        }
+    }
+    panic!("no reissue drew an earlier expiry");
+}
+
+/// A reissue after a bump is another certificate even when it expires before
+/// the one it replaces: lost, it is sent again, until the contact has it.
+#[test]
+fn a_lost_reissue_that_expires_earlier_is_sent_again() {
+    let (mut world, a, b, id, bob_before) = reissued_with_an_earlier_expiry(|world, _, b| {
+        let (_, updates) = run(world, Trigger::Tick(Tick::Renew));
+        assert_eq!(messages_to(&updates, b), 1);
+    });
+    // The run's update to Bob is lost.
+    world.inboxes.insert(b, bob_before);
+    let e = world.ledger(&a, id.as_slice());
+    assert_eq!(
+        e.pending.expect("read back until it lands").expiry,
+        e.expiry
+    );
+    world.advance(v2::RESEND_AFTER);
+    let (_, updates) = run(&mut world, Trigger::Tick(Tick::Renew));
+    assert_eq!(messages_to(&updates, &b), 1, "sealed again");
+    world.advance(v2::RESEND_AFTER);
+    let more = settle(&mut world);
+    assert_eq!(messages_to(&more, &b), 0, "it landed");
+    let e = world.ledger(&a, id.as_slice());
+    assert!(e.pending.is_none());
+    assert_eq!((e.delivered_epoch, e.delivered), (2, e.expiry));
+    let due = world.record(&a).due[&ByteArray::new(b.0)];
+    assert_eq!(due, e.renew_at, "and the next look is its renewal");
+    let (sealed, landed) = world.send(&b, &a, "new epoch");
+    assert!(landed);
+    let w::Admission::Pass { cert, .. } = admission(&sealed) else {
+        panic!("Bob fell back to quarantine");
+    };
+    assert_eq!((cert.pass_id, cert.epoch), (id, 2));
+}
+
+/// The page hands the reissued pass over itself: it counts as delivered
+/// though it expires before the one of the old epoch, and nothing is sent.
+#[test]
+fn a_reissue_handed_over_by_the_page_is_not_sent_again() {
+    let (mut world, a, b, id, _) = reissued_with_an_earlier_expiry(|world, a, b| {
+        world.issue(a, Some(*b), None);
+    });
+    for _ in 0..4 {
+        world.advance(v2::RESEND_AFTER);
+        assert_eq!(messages_to(&settle(&mut world), &b), 0);
+    }
+    let e = world.ledger(&a, id.as_slice());
+    let due = world.record(&a).due[&ByteArray::new(b.0)];
+    assert_eq!(due, e.renew_at);
+}
+
+/// Alice's node was off past the expiry of Bob's pass. The new pass it issues
+/// him is lost, again and again, past the window of the first message: it is
+/// sent until it lands, since he had one before.
+#[test]
+fn a_lost_replacement_of_an_expired_pass_is_sent_until_it_lands() {
+    let mut world = World::new();
+    let a = world.identity("alice");
+    let b = world.identity("bob");
+    let pass = world.issue(&a, Some(b), None);
+    hold(&mut world, &b, pass.clone());
+    world.send(&b, &a, "hello");
+    settle(&mut world);
+    // Bob renewed the pass he gave Alice; hers to him lapses.
+    world.advance(pass.cert.expiry - 10 * DAY - world.env.now.unwrap());
+    let from_bob = world.issue(&b, Some(a), None);
+    hold(&mut world, &a, from_bob);
+    world.advance(11 * DAY);
+    let bob_before = world.inboxes[&b].clone();
+    for lost in 0..(2 * w::WINDOW_BACK / v2::RESEND_AFTER) {
+        let (_, updates) = run(&mut world, Trigger::Tick(Tick::Renew));
+        assert_eq!(messages_to(&updates, &b), 1, "after {lost} lost");
+        world.inboxes.insert(b, bob_before.clone());
+        world.advance(v2::RESEND_AFTER);
+    }
+    // The next one lands.
+    settle(&mut world);
+    world.advance(v2::RESEND_AFTER);
+    settle(&mut world);
+    let id = world.record(&a).issued[&ByteArray::new(b.0)];
+    assert_ne!(id, pass.cert.pass_id, "a new pass");
+    let e = world.ledger(&a, id.as_slice());
+    assert_eq!((e.delivered, e.pending), (e.expiry, None));
+    let (sealed, landed) = world.send(&b, &a, "with the new pass");
+    assert!(landed);
+    let w::Admission::Pass { cert, .. } = admission(&sealed) else {
+        panic!("Bob fell back to quarantine");
+    };
+    assert_eq!(cert.pass_id, id);
+}
+
+/// Takes the clock past the renewal of `pass`, its expiry, and the time
+/// `issuer` prunes a dead pass at, with the jobs run on the way. Returns what
+/// they sent. The steps are counted, not taken until the record shows the time:
+/// a record that is never saved must fail the test, not hang it.
+fn let_lapse(world: &mut World, issuer: &Addr, pass: &w::Pass) -> Vec<(Addr, InboxDelta)> {
+    world.advance(pass.cert.expiry - DAY - world.env.now.unwrap());
+    let mut updates = settle(world);
+    world.advance(DAY + 1);
+    updates.extend(settle(world));
+    for _ in 0..3 {
+        world.advance(7 * DAY);
+        updates.extend(settle(world));
+    }
+    assert!(
+        world.record(issuer).max_owner_time >= pass.cert.expiry + w::WINDOW_BACK + 7 * DAY,
+        "the inbox's time is past where a dead pass is pruned"
+    );
+    updates
+}
+
+/// Bob's pass expires while Alice holds none of his to send the new one
+/// through, whether his inbox is Open or asks for a Ghost Key. The lapsed
+/// pass stays as it is, and Alice's node keeps asking, so once Bob writes,
+/// his new pass goes out without her writing to him.
+#[test]
+fn an_expired_pass_is_replaced_once_there_is_a_way_to_send_it() {
+    for mode in [
+        w::QuarantineMode::Open,
+        w::QuarantineMode::RequireGhost { min_usd: None },
+    ] {
+        let mut world = World::new();
+        let a = world.identity("alice");
+        let b = world.identity("bob");
+        let pass = world.issue(&a, Some(b), None);
+        hold(&mut world, &b, pass.clone());
+        world.change(&b, OwnerChange::SetQuarantine(mode));
+        let updates = let_lapse(&mut world, &a, &pass);
+        assert_eq!(
+            messages_to(&updates, &b),
+            0,
+            "{mode:?}: never through quarantine"
+        );
+        assert!(
+            world.record(&a).due.contains_key(&ByteArray::new(b.0)),
+            "{mode:?}: still looked at"
+        );
+        let id = world.record(&a).issued[&ByteArray::new(b.0)];
+        assert_eq!(id, pass.cert.pass_id, "{mode:?}: not replaced unsent");
+        let e = world.ledger(&a, id.as_slice());
+        assert_eq!(e.expiry, pass.cert.expiry, "{mode:?}: nor renewed");
+        let (sealed, landed) = world.send(&b, &a, "my pass from you lapsed");
+        assert!(landed);
+        assert_eq!(sealed.admission, SendAdmission::Quarantine);
+        for _ in 0..2 {
+            settle(&mut world);
+            world.advance(v2::NO_PASS_RETRY);
+        }
+        settle(&mut world);
+        let (sealed, landed) = world.send(&b, &a, "with the new pass");
+        assert!(landed);
+        assert_eq!(sealed.admission, SendAdmission::Pass, "{mode:?}");
+    }
+}
+
+/// The user revokes a contact whose pass has lapsed and whom Alice's node is
+/// still trying to reach: the inbox takes the update, and the node stops.
+#[test]
+fn revoking_a_lapsed_pass_ends_its_renewals() {
+    for mode in [
+        w::QuarantineMode::Open,
+        w::QuarantineMode::RequireGhost { min_usd: None },
+    ] {
+        let mut world = World::new();
+        let a = world.identity("alice");
+        let b = world.identity("bob");
+        let pass = world.issue(&a, Some(b), None);
+        hold(&mut world, &b, pass.clone());
+        world.change(&b, OwnerChange::SetQuarantine(mode));
+        let_lapse(&mut world, &a, &pass);
+        let key = ByteArray::new(b.0);
+        assert!(world.record(&a).due.contains_key(&key));
+        let pass_id = freenet_mail_protocol::PassId(pass.cert.pass_id.into_array());
+        world.change(&a, OwnerChange::Revoke { pass_id });
+        let rec = world.record(&a);
+        assert!(!rec.due.contains_key(&key) && !rec.issued.contains_key(&key));
+        // The inbox still takes what Alice signs.
+        let before = world.state(&a).time.owner_time;
+        world.advance(7 * DAY);
+        assert_eq!(messages_to(&settle(&mut world), &b), 0);
+        assert!(world.state(&a).time.owner_time > before);
+    }
+}
+
+/// Alice's node replaces Bob's lapsed pass, every update is lost until the
+/// replacement expires as well, and the one after that is sent again and again
+/// just the same.
+#[test]
+fn a_replacement_that_lapsed_unseen_is_replaced_and_sent() {
+    let mut world = World::new();
+    let a = world.identity("alice");
+    let b = world.identity("bob");
+    let key = ByteArray::new(b.0);
+    let pass = world.issue(&a, Some(b), None);
+    hold(&mut world, &b, pass.clone());
+    let bob_before = world.inboxes[&b].clone();
+    let mut end = pass.cert.expiry;
+    let mut last = pass.cert.pass_id;
+    for _ in 0..2 {
+        // Bob renewed the pass he gave Alice; hers to him lapses.
+        world.advance(end - 100 * DAY - world.env.now.unwrap());
+        let from_bob = world.issue(&b, Some(a), None);
+        hold(&mut world, &a, from_bob);
+        world.advance(end + 1 - world.env.now.unwrap());
+        for _ in 0..3 {
+            let (_, updates) = run(&mut world, Trigger::Tick(Tick::Renew));
+            assert_eq!(messages_to(&updates, &b), 1);
+            world.inboxes.insert(b, bob_before.clone());
+            world.advance(v2::RESEND_AFTER);
+        }
+        let id = world.record(&a).issued[&key];
+        assert_ne!(id, last, "replaced");
+        last = id;
+        end = world.ledger(&a, id.as_slice()).expiry;
+    }
+}
+
+/// Alice composes to Bob and never sends it, and does so again once the pass
+/// made for the first draft has expired: her node writes nothing to him.
+#[test]
+fn a_replaced_pass_nobody_was_seen_to_get_sends_nothing() {
+    let mut world = World::new();
+    let a = world.identity("alice");
+    let b = world.identity("bob");
+    let key = ByteArray::new(b.0);
+    world.seal(&a, &b, "never sent").unwrap();
+    let first = world.record(&a).issued[&key];
+    let end = world.ledger(&a, first.as_slice()).expiry;
+    world.advance(end - 100 * DAY - world.env.now.unwrap());
+    let from_bob = world.issue(&b, Some(a), None);
+    hold(&mut world, &a, from_bob);
+    world.advance(end + 1 - world.env.now.unwrap());
+    let draft = world.seal(&a, &b, "never sent either").unwrap();
+    assert_eq!(
+        draft.admission,
+        SendAdmission::Pass,
+        "there is a way to him"
+    );
+    assert_ne!(world.record(&a).issued[&key], first, "replaced");
+    for _ in 0..12 {
+        world.advance(v2::RESEND_AFTER);
+        assert_eq!(messages_to(&settle(&mut world), &b), 0);
+    }
+}
+
+/// A full ledger gives up lapsed passes, so a new correspondent still gets one.
+#[test]
+fn a_full_ledger_makes_room_from_lapsed_passes() {
+    let mut world = World::new();
+    let a = world.identity("alice");
+    let b = world.identity("bob");
+    let c = world.identity("carol");
+    let pass = world.issue(&a, Some(b), None);
+    world.advance(pass.cert.expiry + w::WINDOW_BACK - world.env.now.unwrap());
+    let ix = crate::store::index_rel(freenet_mail_protocol::ItemKind::PassLedger, Some(&a));
+    let mut s = crate::store::Space::new(&mut world.env, Origin([PROD; 32]));
+    let (generation, mut ids) = s.index(&ix).unwrap();
+    assert_eq!(ids.len(), 1);
+    for n in 1..crate::store::cap(freenet_mail_protocol::ItemKind::PassLedger) as u128 {
+        ids.insert(n.to_be_bytes().to_vec());
+    }
+    let ids: Vec<_> = ids.into_iter().map(serde_bytes::ByteBuf::from).collect();
+    let body = freenet_mail_protocol::to_cbor(&ids).unwrap();
+    s.write_if(&ix, generation, &body).unwrap();
+    world.issue(&a, Some(c), None);
+    let issued = world.record(&a).issued;
+    assert!(!issued.contains_key(&ByteArray::new(b.0)), "given up");
+    assert!(issued.contains_key(&ByteArray::new(c.0)));
+}
+
+/// What the ledger lets go: a lapsed pass its contact has had only when the
+/// ledger is full, one nobody was seen to get, or a revoked one, at once.
+#[test]
+fn a_lapsed_pass_its_contact_had_goes_only_from_a_full_ledger() {
+    let mut world = World::new();
+    let a = world.identity("alice");
+    let b = world.identity("bob");
+    let pass = world.issue(&a, Some(b), None);
+    let id = pass.cert.pass_id;
+    let rec = world.record(&a);
+    let had = world.ledger(&a, id.as_slice());
+    let gone = pass.cert.expiry + w::WINDOW_BACK;
+    assert!(!v2::prunable(&rec, &id, &had, gone - 1, true), "not dead");
+    assert!(!v2::prunable(&rec, &id, &had, gone, false));
+    assert!(v2::prunable(&rec, &id, &had, gone, true));
+    let mut never = had.clone();
+    never.delivered = 0;
+    assert!(v2::prunable(&rec, &id, &never, gone, false));
+    never.established = true;
+    assert!(!v2::prunable(&rec, &id, &never, gone, false));
+    let mut revoked = had.clone();
+    revoked.revoked = true;
+    assert!(v2::prunable(&rec, &id, &revoked, gone, false));
+    let mut replaced = rec.clone();
+    replaced.issued.clear();
+    assert!(v2::prunable(&replaced, &id, &had, gone, false));
+}
+
+/// A ledger entry from before the delivered epoch was kept still reads. Its
+/// contact counts as reached, its certificate as one to send once more.
+#[test]
+fn a_ledger_entry_without_a_delivered_epoch_still_reads() {
+    #[derive(serde::Serialize)]
+    struct OldPending {
+        id: w::B32,
+        expiry: u64,
+        at: u64,
+    }
+    #[derive(serde::Serialize)]
+    struct OldEntry {
+        v: u8,
+        issued_for: Option<w::B24>,
+        contact: Option<w::B24>,
+        nonce: w::B32,
+        class: w::PassClass,
+        epoch: u32,
+        expiry: u64,
+        max_expiry: u64,
+        renew_at: u64,
+        revoked: bool,
+        drained: std::collections::BTreeSet<w::B32>,
+        delivered: u64,
+        pending: Option<OldPending>,
+    }
+    let old = OldEntry {
+        v: 1,
+        issued_for: None,
+        contact: None,
+        nonce: ByteArray::new([1; 32]),
+        class: w::PassClass::Contact,
+        epoch: 1,
+        expiry: 9 * DAY,
+        max_expiry: 9 * DAY,
+        renew_at: DAY,
+        revoked: false,
+        drained: Default::default(),
+        delivered: 9 * DAY,
+        pending: Some(OldPending {
+            id: ByteArray::new([2; 32]),
+            expiry: 9 * DAY,
+            at: 7,
+        }),
+    };
+    let bytes = freenet_mail_protocol::to_cbor(&old).unwrap();
+    let e: v2::LedgerEntry = freenet_mail_protocol::from_cbor(&bytes).unwrap();
+    assert!(e.reached_contact());
+    assert!(!e.has_current());
+    assert!(e.current_pending().is_none());
+}
+
 /// With no live pass to the contact, a renewal is not sent through
 /// quarantine: it waits, and the next mail carries it.
 #[test]
@@ -3440,6 +3823,7 @@ fn a_takeover_keeps_what_waited_longer_than_the_window() {
     // Both entries go at the invite's expiry plus the window: stop just short.
     let gone_at = invite.cert.expiry + w::WINDOW_BACK;
     while world.state(&a).time.owner_time + 5 * DAY < gone_at {
+        assert!(world.env.now.unwrap() < gone_at, "the inbox's time stopped");
         world.advance(DAY);
         world.change(&a, OwnerChange::AdvanceTime);
     }

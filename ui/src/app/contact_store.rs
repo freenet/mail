@@ -22,13 +22,15 @@ struct ContactRecord {
     local_alias: String,
     description: String,
     keys: StoredContactKeys,
-    /// Present for a contact reached through its v2 inbox. Absent from a
-    /// v1 contact's record, which then encodes as before.
+    /// Present once the contact was added by a new address or an invite.
+    /// Absent from the record of one carried over from v0.2.x, which then
+    /// encodes as before. It does not say how to reach the contact: the
+    /// address follows from the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     v2: Option<V2Notes>,
 }
 
-/// What the page keeps about a v2 contact beyond its keys.
+/// What the page keeps about a contact beyond its keys: labels and invites.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct V2Notes {
     /// The label the contact suggested for themselves (cosmetic).

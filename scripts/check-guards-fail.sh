@@ -544,7 +544,26 @@ dt "inbox v2: an owner version never wraps" "$D/inbox_v2.rs" \
     '    v.checked_add(1).ok_or_else(|| {' '    Some(v.wrapping_add(1)).ok_or_else(|| {' \
     a_page_state_must_verify_and_versions_never_wrap
 dt "inbox v2 jobs: a pass never seen delivered is never pushed" "$D/inbox_jobs.rs" \
-    'if e.delivered == 0 {' 'if false {' a_sealed_message_never_sent_sends_nothing
+    'if !e.reached_contact() {' 'if false {' a_sealed_message_never_sent_sends_nothing
+dt "inbox v2: a reissue that expires earlier is still new" "$D/inbox_v2.rs" \
+    '(self.delivered_epoch, self.delivered) >= (self.epoch, self.expiry)' \
+    'self.delivered >= self.expiry' a_lost_reissue_that_expires_earlier_is_sent_again
+dt "inbox v2: an expired pass's replacement is sent until it lands" "$D/inbox_v2.rs" \
+    'established = e.reached_contact();' 'established = false;' \
+    a_lost_replacement_of_an_expired_pass_is_sent_until_it_lands
+dt "inbox v2: a replacement that lapsed unseen is replaced and sent" "$D/inbox_v2.rs" \
+    'established = e.reached_contact();' 'established = e.delivered != 0;' \
+    a_replacement_that_lapsed_unseen_is_replaced_and_sent
+dt "inbox v2: a replaced pass nobody got is never pushed" "$D/inbox_v2.rs" \
+    'established = e.reached_contact();' 'established = true;' \
+    a_replaced_pass_nobody_was_seen_to_get_sends_nothing
+dt "inbox v2: a full ledger gives up lapsed passes" "$D/inbox_v2.rs" \
+    'prune_ledger(s, me, rec, owner_time, None, true)?;' \
+    'prune_ledger(s, me, rec, owner_time, None, false)?;' \
+    a_full_ledger_makes_room_from_lapsed_passes
+dt "inbox v2: a lapsed pass stays until it is replaced" "$D/inbox_v2.rs" \
+    'dead && full' 'dead || full' \
+    an_expired_pass_is_replaced_once_there_is_a_way_to_send_it,a_lapsed_pass_its_contact_had_goes_only_from_a_full_ledger
 dt "inbox v2: zero page entropy is refused" "$D/inbox_v2.rs" \
     'if entropy.0 == [0; 32] {' 'if false {' v2_operations_refuse_zero_entropy
 dt "inbox v2: the page cannot write the delegate's records" "$D/store.rs" \
@@ -554,9 +573,9 @@ dt "inbox v2: the page cannot write the delegate's records" "$D/store.rs" \
 dt "inbox v2 jobs: a renewal reaches a contact never written to" "$D/inbox_jobs.rs" \
     'self.done.out.push(update(id, w::encode(&delta)));' 'let _ = (id, &delta);' \
     a_renewal_reaches_a_contact_who_is_never_written_to
-dt "inbox v2 jobs: a renewal never goes through quarantine" "$D/inbox_jobs.rs" \
-    'if sealed.admission != SendAdmission::Pass {' 'if false {' \
-    a_renewal_never_goes_through_quarantine
+dt "inbox v2 jobs: a renewal never goes through quarantine" "$D/inbox_v2.rs" \
+    'if pass_only && admission != SendAdmission::Pass {' 'if false {' \
+    a_renewal_never_goes_through_quarantine,an_expired_pass_is_replaced_once_there_is_a_way_to_send_it
 dt "inbox v2 jobs: a renewal not seen to land is sent again" "$D/inbox_jobs.rs" \
     '&& now < p.at + v2::RESEND_AFTER' '&& true' \
     a_renewal_that_does_not_land_is_sent_again
@@ -604,7 +623,7 @@ dt "inbox v2: invites have their own cap" "$D/inbox_v2.rs" \
                 return Err(' '            if false {
                 return Err(' invites_never_fill_the_pass_ledger
 dt "inbox v2: the ledger is pruned as time moves" "$D/inbox_v2.rs" \
-    'prune_ledger(s, me, &mut rec, t, Some(PRUNE_PER_CALL))?;' 'let _ = PRUNE_PER_CALL;' \
+    'prune_ledger(s, me, &mut rec, t, Some(PRUNE_PER_CALL), false)?;' 'let _ = PRUNE_PER_CALL;' \
     the_ledger_is_pruned_as_time_moves
 dt "inbox v2: dead held passes give way at the cap" "$D/inbox_v2.rs" \
     '} else if pruned || prune_held(s, &me.addr)? == 0 {' '} else if true {' \
@@ -1812,6 +1831,13 @@ guard "a publish refuses the probe" "$STAGE/scripts/check-release-scrub.sh" \
 guard "the probe is allowed only where the background proof says so" "$STAGE/scripts/check-release-scrub.sh" \
     '[ "$ABSENT" -eq 1 ] && [ "${FREENET_E2E_PROBE_ISO:-}" = "1" ]' '[ "$ABSENT" -eq 1 ]' \
     "not ok - a test publish refuses a build with the probe" scrub_release_tests
+guard "a release refuses a build that sends the v0.2.x way" "$STAGE/scripts/check-release-scrub.sh" \
+    'if [ "$v1_send" -eq 1 ]; then exit 1; fi' '' \
+    "not ok - a production build that sends the v0.2.x way is refused" scrub_release_tests
+guard "only the feature sends the v0.2.x way" "$STAGE/ui/src/v2/mod.rs" \
+    'pub(crate) const V1_SEND: bool = cfg!(all(feature = "v1-transition", feature = "use-node"));' \
+    'pub(crate) const V1_SEND: bool = cfg!(feature = "use-node");' \
+    "not ok - the v0.2.x send marker is not chosen by the feature and logged under it" scrub_release_tests
 guard "the freeze override needs the test flag" "$STAGE/scripts/check-release-freeze.sh" \
     'if [ "${RELEASE_FREEZE_TEST:-}" = "1" ]; then' 'if true; then' \
     "not ok - RELEASE_FREEZE_FILE without the test flag does not lift the freeze" freeze_tests
