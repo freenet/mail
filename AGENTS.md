@@ -339,7 +339,8 @@ a build with `v1-transition`.
   by a new address (`v2::V1_SEND`). Only `cargo make test-e2e-real-node` and
   `test-e2e-background` build with it, for v0.2.x mail on their nodes. It needs a
   delegate built with the delegate's own `v1-transition`, so they fail once the
-  UI embeds a frozen release delegate; `release.sh` runs `test-e2e-inbox-v2`.
+  UI embeds a frozen release delegate; `release.sh` runs `test-e2e-inbox-v2`
+  and `test-e2e-legacy-migration`.
   Only this build publishes a token record and token-generator delegate for an
   identity. Every build publishes a new identity's v0.2.x inbox, because "Share
   address" gives its address and importing a contact reads their keys from it.

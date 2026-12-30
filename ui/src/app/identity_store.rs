@@ -746,7 +746,9 @@ pub(crate) async fn confirm_identity(
     // Nothing was published for it while it was unconfirmed
     // (`api::classify_notfound`): this load publishes it, and starts its v2
     // inbox. A send needs that inbox (one to yourself is delivered to it), so
-    // the prompt waits for it.
+    // the prompt waits for it. It does not wait for the token record, which
+    // only a send the v0.2.x way needs (`v2::V1_SEND`, test builds only): one
+    // made straight after confirming can fail and has to be sent again.
     load_identities().await;
     crate::v2::owner::wait_ready(&addr).await
 }
@@ -1048,6 +1050,11 @@ pub(crate) async fn initial_inbox_state(
 pub(crate) async fn publish_or_recover(identity: Identity, backed_up: bool) {
     let alias = identity.alias.clone();
     let addr = identity.addr;
+    // Its v2 inbox, which mail to it needs, does not wait for the user to open
+    // it: they may share the address and close the page.
+    if identity.confirmed {
+        crate::v2::owner::start(addr);
+    }
     let Err(e) = publish(identity, backed_up).await else {
         return;
     };
@@ -1101,7 +1108,7 @@ pub(crate) async fn publish(identity: Identity, backed_up: bool) -> Result<(), D
 /// What the node loop does for a new or restored identity: PUT its v0.2.x
 /// inbox, then list the identity. The v0.2.x inbox is still needed: "Share
 /// address" gives its address, and importing a contact reads their keys from
-/// it. The v2 inbox is made by `v2::owner`.
+/// it. The v2 inbox is made by `v2::owner` ([`publish_or_recover`] starts it).
 ///
 /// Only a build that sends the v0.2.x way (`v1_send`) also needs the token
 /// record and the token-generator delegate. The parameters of that delegate
@@ -1185,6 +1192,35 @@ mod tests {
                 1
             )
         );
+    }
+
+    /// Mail to a new identity needs its v2 inbox, so that is started with the
+    /// identity and not when the user first opens it.
+    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
+    #[test]
+    fn a_new_identitys_v2_inbox_starts_before_it_is_opened() {
+        use dioxus::prelude::*;
+        use futures::FutureExt;
+        thread_local!(static ADDR: Cell<Option<Addr>> = const { Cell::new(None) });
+        fn page() -> Element {
+            use_hook(|| {
+                let (info, _) = futures::executor::block_on(ops::create_identity(
+                    "starts-its-inbox".into(),
+                    String::new(),
+                ))
+                .unwrap();
+                assert!(!crate::v2::owner::started(&info.addr));
+                let identity = Identity::from_info(&info, crate::app::UserId::new());
+                publish_or_recover(identity, true)
+                    .now_or_never()
+                    .expect("offline, publishing waits for nothing");
+                ADDR.set(Some(info.addr));
+            });
+            rsx! {}
+        }
+        VirtualDom::new(page).rebuild_in_place();
+        let addr = ADDR.get().expect("the page ran");
+        assert!(crate::v2::owner::started(&addr));
     }
 
     /// A finished deletion tells scrub: its absence from the list is no proof.

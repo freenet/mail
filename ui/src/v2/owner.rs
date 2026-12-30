@@ -95,8 +95,10 @@ pub(crate) fn status(addr: &Addr) -> Status {
     STATUS.read().get(addr).cloned().unwrap_or_default()
 }
 
-/// How long [`wait_ready`] waits: one unanswered read of the inbox (30 s in
-/// `net`), the retry after it and the PUT.
+/// How long [`wait_ready`] waits. Ample for a node that answers. After a read
+/// that got no answer the next one can be held for minutes (`net`'s
+/// `LATE_MS`), too long to keep a prompt open: the start loop carries on and
+/// the user tries again.
 const READY_WAIT_MS: u32 = 60_000;
 
 /// Wait until the start loop of `addr` has its inbox on the network.
@@ -110,7 +112,7 @@ pub(crate) async fn wait_ready(addr: &Addr) -> Result<(), String> {
     }
     Err(
         "This identity is confirmed, but its inbox is not set up yet. \
-         Your draft is kept: try again in a moment."
+         Mail keeps trying: try again in a few minutes."
             .into(),
     )
 }
@@ -123,6 +125,11 @@ pub(crate) fn start(addr: Addr) {
         return;
     };
     crate::app::identity_store::spawn_detached(run(addr, generation));
+}
+
+#[cfg(all(test, not(feature = "use-node")))]
+pub(crate) fn started(addr: &Addr) -> bool {
+    STARTED.with(|s| s.borrow().contains_key(addr))
 }
 
 /// Mark `addr` started, with a new generation; `None` if it already is.
@@ -183,6 +190,8 @@ async fn run(addr: Addr, generation: u64) {
                     s.ready = true;
                     s.error = None;
                 });
+                // `inbox-v2-live.spec.ts` looks for this line.
+                crate::log::info("inbox v2: own inbox ready");
                 refresh(addr).await;
                 #[cfg(all(
                     feature = "example-data",
@@ -840,7 +849,7 @@ mod tests {
         let addr = Addr([0xA7; 24]);
         let start = ops::now_ms();
         let late = futures::executor::block_on(wait_ready(&addr)).unwrap_err();
-        assert!(late.contains("Your draft is kept"), "{late}");
+        assert!(late.contains("not set up yet"), "{late}");
         assert!(ops::now_ms() - start >= i64::from(READY_WAIT_MS));
         set_status(addr, |s| s.ready = true);
         futures::executor::block_on(wait_ready(&addr)).unwrap();

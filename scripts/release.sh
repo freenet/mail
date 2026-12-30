@@ -229,9 +229,12 @@ if [ "${FREENET_RELEASE_E2E:-1}" = "1" ]; then
     echo ""
     echo "═══ Real-node E2E (pre-tag smoke) ═════════════════════════════"
     cargo make test-e2e-inbox-v2
-    echo "  ✓ test-e2e-inbox-v2 green"
+    # The move from v0.2.x, in a build that scrubs as a release does. The tag's
+    # CI run of it comes after publishing, too late to stop a bad release.
+    cargo make test-e2e-legacy-migration
+    echo "  ✓ test-e2e-inbox-v2, test-e2e-legacy-migration green"
 else
-    echo "  • skipped test-e2e-inbox-v2 (FREENET_RELEASE_E2E=0)"
+    echo "  • skipped test-e2e-inbox-v2, test-e2e-legacy-migration (FREENET_RELEASE_E2E=0)"
 fi
 
 # ─── Confirmation ──────────────────────────────────────────────────────────

@@ -93,6 +93,9 @@ async function open(ctx: BrowserContext, url: string): Promise<Page> {
 
 async function createIdentity(page: Page, alias: string) {
   const a = app(page);
+  const inboxesReady = () =>
+    (consoleOf.get(page) ?? []).filter((l) => l.includes("inbox v2: own inbox ready")).length;
+  const readyBefore = inboxesReady();
   await a.locator(tid(TID.fmIdCreate)).click();
   await a.locator('[data-testid="fm-create-alias-input"]').fill(alias);
   await a.locator('[data-testid="fm-create-submit"]').click();
@@ -112,6 +115,10 @@ async function createIdentity(page: Page, alias: string) {
     logged.filter((l) => l.includes("publishing identity") && l.includes("failed")),
     "setting up the identity hit no error",
   ).toEqual([]);
+  // Before anyone opens it: a new user may share the address and leave.
+  await expect
+    .poll(inboxesReady, { message: `${alias}'s v2 inbox is made`, timeout: 120_000 })
+    .toBeGreaterThan(readyBefore);
 }
 
 async function openIdentity(page: Page, alias: string) {

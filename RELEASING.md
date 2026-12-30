@@ -150,8 +150,8 @@ What happens, in order:
    present, tools installed, Freenet node reachable, frozen artifacts
    matching their pins (`scripts/check-frozen-artifacts.sh`).
 2. **Test gate** — `cargo make test`, `test-inbox`, `clippy`, then
-   `test-e2e-inbox-v2` on real nodes (`FREENET_RELEASE_E2E=0` skips it). Any
-   failure aborts.
+   `test-e2e-inbox-v2` and `test-e2e-legacy-migration` on real nodes
+   (`FREENET_RELEASE_E2E=0` skips both). Any failure aborts.
 3. **First confirmation prompt** — summarizes the steps about to run.
    Type `y` to proceed.
 4. **Build + sign + publish** — `cargo make publish-production` chains

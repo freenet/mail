@@ -1,9 +1,9 @@
 name: E2E (real node)
 
 # Heavy: brings up a real isolated 2-node Freenet network, publishes the
-# webapp, and drives the UI through the AFT permission flow with
-# Playwright. Not run on every PR — restricted to tags, nightly, and
-# manual dispatch. See AGENTS.md §"Automated real-node harness".
+# webapp, and drives the UI with Playwright (through the AFT permission flow
+# until a release delegate is embedded, see the run step). Runs on tags, every
+# PR, nightly and manual dispatch. See AGENTS.md §"Automated real-node harness".
 
 on:
   push:
