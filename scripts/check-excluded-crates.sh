@@ -42,7 +42,14 @@ esac
 tail=()
 [ "$mode" = clippy ] && tail=(-- -D warnings)
 
+# A crate that is also a cdylib is built under a file name without a hash, so
+# crates with different dependency graphs overwrite each other's copy of it in
+# one target directory ("multiple different versions of crate"). When the
+# caller sets a directory, each crate gets its own below it.
+TARGET_BASE="${CARGO_TARGET_DIR:-}"
+
 for crate in "${CRATES[@]}"; do
+    [ -z "$TARGET_BASE" ] || export CARGO_TARGET_DIR="$TARGET_BASE/$crate"
     echo "== $crate: ${cmd[*]} ${tail[*]:-}"
     # ${a[@]+...}: an empty array under set -u fails on bash 3.2 (macOS).
     (cd "$ROOT/$crate" && "${cmd[@]}" ${tail[@]+"${tail[@]}"})
