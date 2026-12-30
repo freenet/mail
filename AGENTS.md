@@ -323,6 +323,18 @@ only at `reseal_at`); `net.rs` is the GET, PUT and UPDATE of v2 inboxes;
 addresses and labels and the Ghost Key requests. Every signature and seal is
 the delegate's.
 
+Compose sends to the v2 inbox at the address the recipient's key gives
+(`contacts::route`), a contact carried over from v0.2.x included. `V2Notes`
+holds labels and invites only and never decides how to reach anyone, except in
+a build with `v1-transition`.
+
+- **The UI's `v1-transition`:** Compose sends the v0.2.x way to anyone not added
+  by a new address (`v2::V1_SEND`). Only `cargo make test-e2e-real-node` and
+  `test-e2e-background` build with it, for v0.2.x mail on their nodes. It needs a
+  delegate built with the delegate's own `v1-transition`. The build carries the
+  marker `freenet-mail:v1-send-built-in`, which `scripts/check-release-scrub.sh`
+  refuses in a production publish.
+
 - **`test-ghost-master`:** inbox parameters name the test Ghost Key master of
   `contracts/inbox-v2/tests/fixtures/ghost-keys.txt`, and the page answers its
   own Ghost Key requests with that fixture's keys. `example-data` turns it on,
@@ -1062,7 +1074,9 @@ scope and the rationale.
 
 `ui/tests/live-node.spec.ts` drives the real `use-node` build through
 the AFT permission flow against the isolated 2-node network from
-`scripts/run-isolated-nodes.sh`. One command runs the full pipeline:
+`scripts/run-isolated-nodes.sh`. The build has the UI's `v1-transition`
+feature, since that flow is the v0.2.x way of sending; sending as v0.3.0 does
+is `cargo make test-e2e-inbox-v2`. One command runs the full pipeline:
 
 ```bash
 cargo make test-e2e-real-node

@@ -300,7 +300,7 @@ pub(crate) fn ScrAddress() -> Element {
                     None => rsx! { div { style: "padding: 12px 16px;", "Loading\u{2026}" } },
                     Some(Err(e)) => rsx! { div { class: "err", role: "alert", style: "padding: 12px 16px;", "{e}" } },
                     Some(Ok(rows)) if rows.is_empty() => rsx! {
-                        div { style: "padding: 12px 16px; color: var(--ink3);", "No contacts with a new address yet." }
+                        div { style: "padding: 12px 16px; color: var(--ink3);", "No contacts yet." }
                     },
                     Some(Ok(rows)) => rsx! {
                         for row in rows.iter().cloned() {
@@ -845,15 +845,12 @@ pub(crate) fn RecipientNote(
     let Some(to_addr) = contacts::recipient_addr(&to) else {
         return rsx! {};
     };
-    let label = address::parse_recipient(&to)
-        .ok()
-        .and_then(|r| r.label().map(str::to_string));
     let resolved = use_resource(use_reactive!(|(to_addr,)| async move {
         contacts::resolve(to_addr).await
     }));
     let _ = contacts::GEN.read();
     let held = contacts::held(from, to_addr);
-    let (name, warnings) = contacts::sender_name(&to_addr, label.as_deref());
+    let (name, warnings) = contacts::recipient_name(&to, &to_addr);
     let body = match &*resolved.read() {
         None => rsx! { span { role: "status", "Looking up {name}\u{2026}" } },
         Some(Err(e)) => rsx! { span { class: "err", role: "alert", "{e}" } },

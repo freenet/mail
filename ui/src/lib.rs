@@ -163,6 +163,9 @@ pub fn main() {
     // starts, which also keeps the marker the release check reads.
     #[cfg(feature = "test-ghost-master")]
     log::info(ghostkeys::mock::MARKER);
+    // The same for a build that still sends the v0.2.x way.
+    #[cfg(feature = "v1-transition")]
+    log::info(v2::V1_SEND_MARKER);
 
     // In offline mode (`no-sync` / `!use-node`), the WebSocket bridge never
     // runs, so WEB_API_SENDER is never populated. Initialize it with the

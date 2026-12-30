@@ -25,11 +25,14 @@ manual gap by adding a test, flip status to `auto` and link the test.
   `cargo make test-ui-playwright`.
 - **iso** — `ui/tests/live-node.spec.ts`. Real `use-node` build against
   isolated 2-node net (`scripts/run-isolated-nodes.sh`). Run via `cargo
-  make test-e2e-real-node`. Cross-node send tests gated on
+  make test-e2e-real-node`, which builds the UI with `v1-transition`: its
+  sends go the v0.2.x way. Cross-node send tests gated on
   `FREENET_LIVE_E2E_SEND=1`.
 - **inbox v2, offline** — `ui/tests/inbox-v2.spec.ts`: address and label
   parsing and warnings, the Ghost Key badge and its tier coming and going
-  with the recipient's policy and the pass held, first contact through the
+  with the recipient's policy and the pass held, writing by name (an own
+  identity, and a contact from v0.2.x who has no new inbox yet), first
+  contact through the
   new-contacts queue and the reply by pass, an invite, the "active on
   another node" warning (`?v2-foreign-fixture`), archiving and deleting a
   drained message, a clean console. Runs with the offline suite. Both
@@ -180,7 +183,7 @@ standalone). All rows below are `auto`.
 | Behavior | Status | Test / recipe |
 |---|---|---|
 | Compose sheet renders + dismiss on Send | auto | offline: `compose sheet renders and log out returns to identity list`, `clicking Send dismisses the compose sheet` |
-| **#290 (OPEN bug, red-guarded):** "Sent" success toast auto-dismisses after its TTL | auto (red-guard) | offline (`email-app.spec.ts`): `the success toast disappears on its own after its TTL` — wrapped in `test.fail()`. Send handler runs `navigate_away` before `push_toast("Sent")`; the TTL timer uses `spawn()` (component-scoped, cf. memory `dioxus_spawn_vs_spawn_forever`) so unmounting the compose sheet cancels it and the toast sticks. Flips to a hard failure once the timer survives navigation. |
+| Success toast after a send auto-dismisses after its TTL (#290) | auto | offline (`email-app.spec.ts`): `the success toast disappears on its own after its TTL` |
 | Sending-as fingerprint label | auto | offline: `compose sheet shows 'Sending as: <fingerprint>' label` |
 | Recipient fingerprint badge resolves | auto | offline: `import contact card → appears in contacts section → compose accepts alias` (badge asserted); iso: `composeAndSend` helper waits on `compose-recipient-fingerprint` every send |
 | Cross-node send delivers | auto | iso: `alice → bob across nodes: send + receive end-to-end (#81)` |

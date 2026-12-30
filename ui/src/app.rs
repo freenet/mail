@@ -38,16 +38,6 @@ pub(crate) mod migration_view;
 pub(crate) mod settings;
 pub(crate) mod v2_view;
 
-// In-memory mailbox for offline (`example-data`, `!use-node`) mode.
-// Messages composed via `send_message` are stored here keyed by
-// recipient alias and picked up by `load_example_messages` when
-// the recipient logs in.
-#[cfg(feature = "example-data")]
-thread_local! {
-    static MOCK_SENT_MESSAGES: RefCell<HashMap<String, Vec<Message>>> =
-        RefCell::new(HashMap::new());
-}
-
 thread_local! {
     /// The branch `app()` rendered last, so a change can be logged.
     static LAST_BODY: std::cell::Cell<&'static str> = const { std::cell::Cell::new("none") };
@@ -586,38 +576,6 @@ impl InboxView {
         let _ = ack_meta;
         #[cfg(not(feature = "use-node"))]
         let _ = recipient_inbox_wasm_hash;
-        #[cfg(all(feature = "example-data", not(feature = "use-node")))]
-        {
-            // In offline mode, deliver the message to an in-memory mailbox
-            // keyed by recipient alias so that switching identities reveals it.
-            use ml_kem::kem::KeyExport;
-            if let Some(ek_key) = content.to.first()
-                && let Some(to_alias) = Identity::alias_for_encaps_key(ek_key.0.as_slice())
-            {
-                let msg = Message {
-                    id: 0, // reassigned on load
-                    from: content.from.clone().into(),
-                    title: content.title.clone().into(),
-                    content: content.content.clone().into(),
-                    read: false,
-                    time: content.time,
-                    sender_vk: Vec::new(),
-                    signature_valid: false,
-                    assignment_hash: [0u8; 32],
-                    // #270: propagate threading metadata into the in-memory
-                    // mock mailbox so offline replies thread correctly.
-                    thread_id: content.thread_id.clone(),
-                    in_reply_to: content.in_reply_to.clone(),
-                    quoted_excerpt: content.quoted_excerpt.clone(),
-                };
-                MOCK_SENT_MESSAGES.with(|map| {
-                    map.borrow_mut()
-                        .entry(to_alias.to_string())
-                        .or_default()
-                        .push(msg);
-                });
-            }
-        }
         let _ = client;
         Ok(futs)
     }
@@ -738,13 +696,9 @@ impl InboxView {
 
     #[cfg(feature = "example-data")]
     fn load_example_messages(&self, id: &Identity) -> Result<(), DynError> {
-        // Idempotent: only reload from MOCK_SENT_MESSAGES + seed mocks
-        // when the active identity changes. `app()` re-renders many
-        // times per session (toast set, signal writes, etc.) and each
-        // re-render used to call this — which drained MOCK_SENT_MESSAGES
-        // on the *first* render after login, then repopulated `messages`
-        // with only the seed mocks on subsequent renders, losing any
-        // cross-identity reply that had just been merged in.
+        // Idempotent: only reload the seed mocks when the active identity
+        // changes. `app()` re-renders many times per session (toast set,
+        // signal writes, etc.), and each re-render calls this.
         {
             let active = self.active_id.borrow();
             if *active == id.id && !self.messages.borrow().is_empty() {
@@ -913,32 +867,7 @@ impl InboxView {
                 },
             ]
         };
-        // Append any messages sent to this identity via the mock in-memory
-        // mailbox (composed in a previous session by another identity).
-        //
-        // The append id MUST NOT collide with the parent id that a delivered
-        // reply carries in its `in_reply_to`. A reply minted by the Reply
-        // button references its parent by the parent's id *in the sender's
-        // inbox*. The old `base_id = emails.len()` made the Nth delivered
-        // message land at the same id in EVERY inbox, so a reply whose parent
-        // sat at index N on the sender's side could land at id N on the
-        // recipient's side too — i.e. `msg.id == msg.in_reply_to`, a
-        // self-referential link that breaks thread grouping (the parent of a
-        // received reply isn't in the recipient's own inbox vec anyway). Make
-        // the append id space large and per-identity-disjoint so a delivered
-        // message can never reuse the id its own `in_reply_to` points at, and
-        // so it can't collide with the small seeded ids either.
         let alias = id.alias.to_string();
-        let inbox_id_offset = 1_000_000 + (id.id.0 as u64) * 10_000;
-        MOCK_SENT_MESSAGES.with(|map| {
-            if let Some(sent) = map.borrow_mut().remove(&alias) {
-                for (i, mut msg) in sent.into_iter().enumerate() {
-                    msg.id = inbox_id_offset + i as u64;
-                    emails.push(msg);
-                }
-            }
-        });
-
         // #310: seed address2 (UserId(1))'s own reply into the Sent folder so
         // `folded_sent_rows` folds it back into the legacy "Picnic this
         // weekend?" conversation as an `is-me` row. This exercises the
@@ -5738,8 +5667,8 @@ fn add_sender_to_address_book(
     sender_from: &str,
     v2_owner: Option<freenet_mail_protocol::Addr>,
 ) {
-    // A v2 sender is added as a v2 contact (their address, `V2Notes`), so a
-    // reply by name goes to the v2 inbox with its pass. Never as a v1 one.
+    // A v2 sender is added by their address, so the label they gave is kept
+    // (`V2Notes`) and a reply by name goes with its pass.
     if let Some(identity) = v2_owner {
         let (vk, name) = (sender_vk.to_vec(), sender_from.to_string());
         let _task = dioxus_core::spawn_forever(async move {
@@ -6351,12 +6280,26 @@ fn ComposeSheet() -> Element {
             );
             return;
         }
-        // A v2 recipient (an address in any form, or a v2 contact's name)
-        // goes through the v2 inbox: the delegate seals it, and the outcome
-        // is reported when the inbox is read back.
-        if let Some(to_addr) = crate::v2::contacts::recipient_addr(&to_val) {
-            // The same safeguards as a v1 send: the recipient recorded when
-            // it was chosen, and "Require known key to send".
+        let route = match crate::v2::contacts::route(
+            &to_val,
+            chosen_address.read().as_deref(),
+            *ambiguous_draft.read(),
+        ) {
+            Ok(route) => route,
+            Err(message) => {
+                crate::log::error(
+                    format!("couldn't resolve the recipient `{to_val}`: {message}"),
+                    Some(TryNodeAction::GetAlias),
+                );
+                crate::toast::push_toast(message, crate::toast::ToastLevel::Error);
+                return;
+            }
+        };
+        // Mail goes to the recipient's v2 inbox: the delegate seals it, and
+        // the outcome is reported when the inbox is read back.
+        if let crate::v2::contacts::Route::V2(to_addr) = route {
+            // The recipient recorded when it was chosen, and "Require known
+            // key to send".
             if let Err(message) = crate::v2::send::check_recipient(
                 &to_val,
                 chosen_address.read().as_deref(),
@@ -6391,10 +6334,7 @@ fn ComposeSheet() -> Element {
                 in_reply_to: in_reply_to.read().clone(),
                 quoted_excerpt: quoted_excerpt.read().clone(),
             };
-            let typed_label = crate::address::parse_recipient(&to_val)
-                .ok()
-                .and_then(|r| r.label().map(str::to_string));
-            let (to_name, _) = crate::v2::contacts::sender_name(&to_addr, typed_label.as_deref());
+            let (to_name, _) = crate::v2::contacts::recipient_name(&to_val, &to_addr);
             crate::v2::send::send_and_record(
                 sender_addr,
                 alias.clone(),
@@ -6409,6 +6349,8 @@ fn ComposeSheet() -> Element {
             crate::toast::push_toast("Sending\u{2026}", crate::toast::ToastLevel::Info);
             return;
         }
+        // From here on, the v0.2.x way: only in the real-node tests' builds
+        // (`v2::V1_SEND`).
         // Mail goes to the address recorded when the recipient was chosen
         // (an alias, a clash label or a pasted bs58 inbox address), and is
         // refused if the field now names a different key.
@@ -6968,9 +6910,9 @@ fn ComposeSheet() -> Element {
                 {
                     let to_val = to.read().clone();
                     let lookup = recipient_lookup.read().clone();
-                    if crate::v2::contacts::recipient_addr(&to_val).is_some()
-                        || crate::v2::contacts::is_invite(&to_val)
-                    {
+                    let v2 = crate::v2::contacts::recipient_addr(&to_val).is_some()
+                        || crate::v2::contacts::is_invite(&to_val);
+                    let note = v2.then(|| {
                         rsx! { v2_view::RecipientNote {
                             to: to_val.clone(),
                             from: sender_addr,
@@ -6984,7 +6926,10 @@ fn ComposeSheet() -> Element {
                             },
                             save_draft: autosave,
                         } }
-                    } else if let Some(r) = lookup {
+                    });
+                    // Whether the user verified them, for anyone in the
+                    // address book.
+                    let who = if let Some(r) = lookup {
                         let (badge_class, badge_label): (&str, &str) =
                             if r.is_own {
                                 ("badge badge-trust", "you")
@@ -7010,18 +6955,26 @@ fn ComposeSheet() -> Element {
                                 }
                             }
                         }
-                    } else if !to_val.trim().is_empty() {
+                    } else if !v2 && !to_val.trim().is_empty() {
                         rsx! {
                             div {
                                 class: "sheet-recipient-hint",
                                 "data-testid": testid::FM_COMPOSE_RECIPIENT_HINT,
                                 role: "status",
                                 "aria-live": "polite",
-                                "Not in address book — import their contact card first."
+                                if crate::v2::contacts::is_old_address(&to_val) {
+                                    {crate::v2::contacts::OLD_ADDRESS}
+                                } else {
+                                    "Not in address book — import their contact card first."
+                                }
                             }
                         }
                     } else {
                         rsx! {}
+                    };
+                    rsx! {
+                        {note}
+                        {who}
                     }
                 }
                 if *draft_gone.read() {

@@ -953,8 +953,8 @@ fn adding_a_v2_sender_makes_a_v2_contact_and_the_reply_goes_by_v2() {
 
     let added = block_on(contacts::add_sender(b, &vk, "alice")).unwrap();
     assert_eq!(added.name, "alice");
-    let contact = contacts::by_addr(&a).expect("a v2 contact");
-    assert!(contacts::is_v2(&contact));
+    let contact = contacts::by_addr(&a).expect("a contact");
+    assert!(crate::app::contact_store::v2_notes(&contact.ml_dsa_vk_bytes).is_some());
     // The reply goes to alice's v2 inbox.
     assert_eq!(contacts::recipient_addr("alice"), Some(a));
     assert!(block_on(send::send(b, a, &body("re: hi"))).delivered());
@@ -966,4 +966,82 @@ fn adding_a_v2_sender_makes_a_v2_contact_and_the_reply_goes_by_v2() {
     let vk_c = block_on(contacts::resolve(c)).unwrap().vk;
     let added = block_on(contacts::add_sender(b, &vk_c, "Not A Name!!\u{202e}")).unwrap();
     assert_eq!(contacts::recipient_addr(&added.name), Some(c));
+}
+
+/// A contact as the migration from v0.2.x writes it: the keys and the name,
+/// no `V2Notes`.
+fn carried_over(name: &str, vk: &[u8], ek: &[u8]) {
+    let contact = crate::app::address_book::Contact {
+        local_alias: name.into(),
+        suggested_alias: None,
+        description: String::new(),
+        ml_dsa_vk_bytes: vk.to_vec(),
+        ml_kem_ek_bytes: ek.to_vec(),
+        required_tier: freenet_mail_wire_v1::aft::Tier::Day1,
+        max_age_secs: 0,
+        verified: true,
+        inbox_wasm_hash: None,
+    };
+    crate::app::address_book::insert_contact(contact).unwrap();
+    assert!(crate::app::contact_store::v2_notes(vk).is_none());
+}
+
+/// A contact carried over from v0.2.x is written to by name at the address
+/// their key gives, and is in the one list of contacts.
+#[test]
+fn a_contact_carried_over_from_v0_2_is_written_to_by_name() {
+    let (a, b) = (identity("v2-carry-a"), identity("v2-carry-b"));
+    net::offline::forget_own(&b);
+    let theirs = block_on(contacts::resolve(b)).unwrap();
+    carried_over("carried-bob", &theirs.vk, &theirs.kem_ek);
+
+    assert_eq!(contacts::recipient_addr(" carried-bob "), Some(b));
+    assert_eq!(
+        contacts::route("carried-bob", None, false),
+        Ok(contacts::Route::V2(b))
+    );
+    // A name since changed: the recipient the sheet recorded still counts.
+    let chosen = crate::app::address_book::address_choice("carried-bob").unwrap();
+    assert_eq!(
+        contacts::route("old-name-of-bob", Some(&chosen), false),
+        Ok(contacts::Route::V2(b))
+    );
+    assert!(
+        block_on(contacts::rows(a))
+            .unwrap()
+            .iter()
+            .any(|r| r.name == "carried-bob" && r.addr == b)
+    );
+    assert!(block_on(send::send(a, b, &body("by name"))).delivered());
+    assert_eq!(drain(b), vec!["by name".to_string()]);
+}
+
+/// A carried-over contact who has not updated has no v2 inbox: the user is
+/// told that, and what would help.
+#[test]
+fn a_carried_over_contact_with_no_new_inbox_must_update() {
+    let a = identity("v2-noinbox-a");
+    let vk = vec![0xe5; 1952];
+    let addr = freenet_mail_protocol::address::address_of(&vk);
+    carried_over("old-carol", &vk, &[0xe5; 1184]);
+    assert_eq!(contacts::recipient_addr("old-carol"), Some(addr));
+    let Outcome::NotDelivered(NotDelivered::Unreachable(why)) =
+        block_on(send::send(a, addr, &body("hi")))
+    else {
+        panic!("sent to nowhere");
+    };
+    assert!(why.contains("need to update Mail"), "{why}");
+    assert_eq!(block_on(contacts::resolve(addr)).unwrap_err(), why);
+    // Anyone else's missing inbox says nothing about an update.
+    let why = block_on(contacts::resolve(Addr([0x5e; 24]))).unwrap_err();
+    assert!(!why.contains("update"), "{why}");
+}
+
+/// Writing to yourself works (the by-name half is in the offline Playwright
+/// suite, whose identities are in the page's address book).
+#[test]
+fn an_identity_can_write_to_itself() {
+    let a = identity("v2-self-a");
+    assert!(block_on(send::send(a, a, &body("note to self"))).delivered());
+    assert_eq!(drain(a), vec!["note to self".to_string()]);
 }
