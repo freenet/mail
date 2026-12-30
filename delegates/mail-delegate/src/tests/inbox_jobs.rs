@@ -14,7 +14,9 @@ use freenet_mail_protocol::{
 use freenet_stdlib::prelude::{ContractInstanceId, OutboundDelegateMsg, UpdateData, WrappedState};
 use serde_bytes::{ByteArray, ByteBuf};
 
-use super::inbox_v2::{DAY, World, env_or, inbound_stored, loaded, texts};
+use super::inbox_v2::{
+    DAY, World, env_or, inbound_stored, loaded, texts, with_the_index_unreadable_from_each_read,
+};
 use super::{PROD, call};
 use crate::env::mem::{Faults, MemEnv};
 use crate::inbox_jobs;
@@ -1061,29 +1063,14 @@ fn the_clock_renewals_and_a_bump_over_a_faulty_host_lose_and_double_nothing() {
     );
 }
 
-/// Seeds found at 20% faults with unreadable keys (per mille: seed, fault
-/// rate, unreadable rate). The job drain tombstoned a message it had not
-/// stored when the index write's `Conflict` was taken for "already stored".
-const UNREADABLE_INDEX_SEEDS: [(u64, u32, u32); 8] = [
-    (159, 200, 20),
-    (277, 200, 20),
-    (323, 200, 20),
-    (473, 200, 20),
-    (565, 200, 20),
-    (33, 60, 20),
-    (155, 60, 20),
-    (249, 60, 20),
-];
-
+/// The job drain tombstoned a message it had not stored when the index write's
+/// `Conflict` was taken for "already stored". The write raises one when the
+/// index reads as absent just after it was read, so it stops reading at each of
+/// its reads in turn.
 #[test]
 fn a_job_drain_over_an_unreadable_index_never_tombstones_what_it_did_not_store() {
     let (base, a, mail) = loaded();
-    for (seed, rate, blind) in UNREADABLE_INDEX_SEEDS {
-        let faults = Faults::seeded_with_blindness(seed, rate, blind);
-        if let Err(e) = job_drain_run(&base, &a, &mail, faults) {
-            panic!("seed {seed} at {rate}/{blind}: {e}");
-        }
-    }
+    with_the_index_unreadable_from_each_read(&base, &a, |f| job_drain_run(&base, &a, &mail, f));
 }
 
 /// Seeds found at 20% faults with unreadable keys, where a contact's ledger

@@ -15,9 +15,9 @@ use freenet_stdlib::prelude::{StateDelta, UpdateData};
 use serde_bytes::ByteBuf;
 
 use super::{PROD, call, create};
-use crate::env::mem::{Faults, MemEnv};
+use crate::env::mem::{FaultOp, Faults, MemEnv};
 use crate::inbox_v2::{self, InboxRecord, LedgerEntry};
-use crate::store::{Origin, Space, item_rel};
+use crate::store::{Origin, Space, index_rel, item_rel};
 
 const MASTER: [u8; 32] = [0x42; 32];
 pub const DAY: u64 = 86_400;
@@ -644,6 +644,34 @@ fn drain_run(
     Ok(injected)
 }
 
+/// `run` over a host that stops reading the index of `owner`'s stored mail at
+/// its first read, then at its second, and so on until a run ends before the
+/// failure. That covers every read the index can fail at, however many the
+/// code makes: a fixed seed stops reaching the one it was found for as soon as
+/// a read is added anywhere before it.
+pub fn with_the_index_unreadable_from_each_read(
+    world: &World,
+    owner: &Addr,
+    run: impl Fn(Faults) -> Result<(u64, u64), String>,
+) {
+    const MOST_READS: u32 = 1000;
+    let mut probe = MemEnv::default();
+    let key = Space::new(&mut probe, Origin([world.origin(owner); 32]))
+        .full_key(&index_rel(ItemKind::Inbound, Some(owner)));
+    let key = String::from_utf8(key).unwrap();
+    for nth in 1..=MOST_READS {
+        match run(Faults::rule(FaultOp::GetBlindFrom, &key, nth)) {
+            Ok((_, 0)) => {
+                assert!(nth > 1, "the index was never read");
+                return;
+            }
+            Ok(_) => {}
+            Err(e) => panic!("index unreadable from read {nth}: {e}"),
+        }
+    }
+    panic!("the index is still read after {MOST_READS} reads");
+}
+
 /// Never lose a message: drain over a host that misses reads and refuses
 /// writes at `DRAIN_RATE` per mille (default 60), and, with `DRAIN_BLIND`
 /// per mille, lets one key at a time go unreadable for good.
@@ -699,6 +727,7 @@ fn a_drain_over_an_unreadable_index_never_tombstones_what_it_did_not_store() {
             panic!("seed {seed} at {rate}/{blind}: {e}");
         }
     }
+    with_the_index_unreadable_from_each_read(&base, &a, |f| drain_run(&base, &a, &mail, f));
 }
 
 /// A refused store tombstones nothing: every message stays in the inbox,
