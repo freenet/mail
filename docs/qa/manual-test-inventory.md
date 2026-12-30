@@ -97,7 +97,7 @@ state. In-session offline coverage is a separate, weaker row.
 
 | Behavior | Status | Test / recipe |
 |---|---|---|
-| Create identity (alias input + reveal stage + confirm) | auto | offline: `renders with mock identities and create link`; iso: `create identity → reload persists → drives permission flow` |
+| Create identity (alias input + reveal stage + confirm) | auto | offline: `renders with mock identities and create link`; iso: `create identity → reload persists → drives permission flow`; without the v0.2.x way of sending, as in a release: `legacy-migration.spec.ts` (last step) and `inbox-v2-live.spec.ts` |
 | Identity surfaces without manual reload (#76) | auto | iso: `create identity → reload persists` |
 | Recovery-key codec: format pinned, whitespace/CRLF and a capitalised prefix tolerated, over-length input rejected before decoding, truncation / substitution / wrong prefix / River token / v1 and v3+ JSON rejected with distinct errors, v2 JSON fixture and the old exporter's exact output still restore | auto | Rust unit: `app::backup_token::tests::*` (`fixed_test_vector`, `committed_v2_json_fixture_still_restores`, `backup_from_the_old_exporter_shape_parses`, `prefix_is_case_insensitive_but_payload_is_not`, `over_length_input_is_rejected_before_decoding`, …) |
 | Restore form: paste + upload (.json,.txt), Restore disabled until input parses; paste box has autocomplete/autocorrect/spellcheck/autocapitalize off | auto | offline: `offers paste + upload, with Restore disabled until input parses` |

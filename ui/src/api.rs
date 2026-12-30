@@ -233,13 +233,15 @@ enum NotFoundRoute {
     /// Key is this client's own inbox: reconstruct + re-PUT to self-heal an
     /// inbox that fell off the network (#288).
     OwnInbox,
-    /// Key is this client's own AFT token-allocation-record: same self-heal.
+    /// Key is this client's own AFT token-allocation-record, in a build that
+    /// sends with tokens (`v2::V1_SEND`): same self-heal.
     OwnAftRecord,
     /// Key belongs to a migrated identity its owner has not confirmed: nothing
     /// is published for it. Confirming it reloads the identities, and the
     /// GETs that sends land here as `OwnInbox` or `OwnAftRecord`.
     OwnUnconfirmed,
-    /// Not attributable to any of the above — log quietly, do not re-PUT.
+    /// Not attributable to any of the above, or an own token record nothing
+    /// uses: log quietly, do not re-PUT.
     Unattributed,
 }
 
@@ -254,12 +256,23 @@ fn classify_notfound(
     own_inbox: Option<bool>,
     own_aft: Option<bool>,
 ) -> NotFoundRoute {
+    classify_notfound_in(crate::v2::V1_SEND, in_import_pending, own_inbox, own_aft)
+}
+
+/// [`classify_notfound`] in a build that sends the v0.2.x way or not. Only
+/// that way of sending uses a token record, so only it publishes an empty one.
+fn classify_notfound_in(
+    v1_send: bool,
+    in_import_pending: bool,
+    own_inbox: Option<bool>,
+    own_aft: Option<bool>,
+) -> NotFoundRoute {
     match (in_import_pending, own_inbox, own_aft) {
         (true, _, _) => NotFoundRoute::ContactImport,
         (_, Some(false), _) | (_, None, Some(false)) => NotFoundRoute::OwnUnconfirmed,
         (_, Some(true), _) => NotFoundRoute::OwnInbox,
-        (_, None, Some(true)) => NotFoundRoute::OwnAftRecord,
-        (_, None, None) => NotFoundRoute::Unattributed,
+        (_, None, Some(true)) if v1_send => NotFoundRoute::OwnAftRecord,
+        (_, None, _) => NotFoundRoute::Unattributed,
     }
 }
 
@@ -272,7 +285,7 @@ fn confirmed_after_listing(held: bool, listed: Option<bool>) -> bool {
 
 #[cfg(test)]
 mod notfound_routing {
-    use super::{NotFoundRoute, classify_notfound};
+    use super::{NotFoundRoute, classify_notfound, classify_notfound_in};
 
     #[test]
     fn import_pending_wins_over_everything() {
@@ -304,8 +317,13 @@ mod notfound_routing {
     #[test]
     fn own_aft_when_only_aft() {
         assert_eq!(
-            classify_notfound(false, None, Some(true)),
+            classify_notfound_in(true, false, None, Some(true)),
             NotFoundRoute::OwnAftRecord
+        );
+        // A release sends without tokens and publishes no token record.
+        assert_eq!(
+            classify_notfound_in(false, false, None, Some(true)),
+            NotFoundRoute::Unattributed
         );
     }
 
@@ -336,7 +354,7 @@ mod notfound_routing {
         let confirm = &confirm[..confirm.find("\n}\n").unwrap()];
         let confirmed = confirm.find("Identity::set_confirmed(").unwrap();
         let reloaded = confirm.find("load_identities().await").unwrap();
-        let waited = confirm.find("wait_for_token_record(addr).await").unwrap();
+        let waited = confirm.find("wait_ready(&addr).await").unwrap();
         assert!(confirmed < reloaded && reloaded < waited);
     }
 
@@ -348,8 +366,8 @@ mod notfound_routing {
         let route = |held: bool, listed: Option<bool>| {
             let c = super::confirmed_after_listing(held, listed);
             (
-                classify_notfound(false, Some(c), None),
-                classify_notfound(false, None, Some(c)),
+                classify_notfound_in(true, false, Some(c), None),
+                classify_notfound_in(true, false, None, Some(c)),
             )
         };
         let held = (NotFoundRoute::OwnUnconfirmed, NotFoundRoute::OwnUnconfirmed);
@@ -1539,8 +1557,8 @@ mod token_generator_management {
 }
 
 /// Identities live in the mail delegate (`app::identity_store`). This tracks
-/// a new identity until its inbox, AFT record and token-generator delegate
-/// are published, and keeps the frozen v0.2.x identity delegate's artifacts
+/// a new identity until what it needs is published ([`NewIdentity::created`]),
+/// and keeps the frozen v0.2.x identity delegate's artifacts
 /// pinned for the migration from it.
 #[cfg(feature = "use-node")]
 mod identity_management {
@@ -1586,8 +1604,8 @@ mod identity_management {
         }
     }
 
-    /// Once all three of a new identity's contracts are published, surface
-    /// it as fully created.
+    /// Once what a new identity needs is published ([`NewIdentity::created`]),
+    /// surface it as fully created.
     pub(super) async fn alias_creation(
         client: &mut WebApiRequestClient,
         identity_key: &[u8],
@@ -1651,11 +1669,48 @@ mod identity_management {
     }
 
     impl NewIdentity {
+        /// Everything `identity_store::node_actions` asked for is published.
         pub fn created(&self) -> bool {
+            self.created_in(crate::v2::V1_SEND)
+        }
+
+        fn created_in(&self, v1_send: bool) -> bool {
             self.created_inbox
-                && self.created_aft_gen
-                && self.created_aft_rec
                 && self.identity.is_some()
+                && (!v1_send || (self.created_aft_gen && self.created_aft_rec))
+        }
+    }
+
+    #[cfg(test)]
+    mod created_tests {
+        use super::NewIdentity;
+        use crate::app::{Identity, UserId};
+
+        /// A release publishes only the inbox, so it must not wait for the
+        /// token record and generator, which nothing sends.
+        #[test]
+        fn a_new_identity_waits_for_token_contracts_only_to_send_the_v0_2_way() {
+            let info = freenet_mail_protocol::IdentityInfo {
+                addr: freenet_mail_protocol::Addr([7; 24]),
+                vk: vec![7; 1952].into(),
+                ek: vec![7; 1184].into(),
+                alias: "created-in".into(),
+                description: String::new(),
+                confirmed: true,
+                generation: 1,
+            };
+            let mut new = NewIdentity {
+                identity: Some(Identity::from_info(&info, UserId::new())),
+                ..Default::default()
+            };
+            assert!(!new.created_in(false), "the inbox is not published");
+            new.created_inbox = true;
+            assert!(new.created_in(false));
+            assert!(!new.created_in(true));
+            new.created_aft_gen = true;
+            assert!(!new.created_in(true));
+            new.created_aft_rec = true;
+            assert!(new.created_in(true));
         }
     }
 

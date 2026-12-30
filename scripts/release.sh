@@ -220,16 +220,18 @@ echo "  ✓ cargo make test, test-inbox, clippy green"
 
 # Real-node E2E (on by default; opt-out via FREENET_RELEASE_E2E=0).
 # Heavy: spins up a 2-node iso Freenet network + dx build + headed
-# chromium, runs 5–10min. On by default so the pre-tag smoke catches
-# regressions before they hit users; CI runs the same target on tag
-# push (.github/workflows/e2e-real-node.yml) as a second gate.
+# chromium. On by default so the pre-tag smoke catches regressions before
+# they hit users; CI runs the same target on tag push
+# (.github/workflows/e2e-real-node.yml) as a second gate.
+# Not test-e2e-real-node: it sends the v0.2.x way, which the frozen delegate
+# a release embeds (checked above) refuses.
 if [ "${FREENET_RELEASE_E2E:-1}" = "1" ]; then
     echo ""
     echo "═══ Real-node E2E (pre-tag smoke) ═════════════════════════════"
-    cargo make test-e2e-real-node
-    echo "  ✓ test-e2e-real-node green"
+    cargo make test-e2e-inbox-v2
+    echo "  ✓ test-e2e-inbox-v2 green"
 else
-    echo "  • skipped test-e2e-real-node (FREENET_RELEASE_E2E=0)"
+    echo "  • skipped test-e2e-inbox-v2 (FREENET_RELEASE_E2E=0)"
 fi
 
 # ─── Confirmation ──────────────────────────────────────────────────────────

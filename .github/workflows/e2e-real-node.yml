@@ -162,7 +162,15 @@ jobs:
           getent hosts api.github.com
 
       - name: Run real-node E2E
-        run: cargo make test-e2e-real-node
+        # test-e2e-real-node sends the v0.2.x way, which only the candidate
+        # delegate allows. Once a release freezes the delegate and the UI
+        # embeds that, run what release.sh runs.
+        run: |
+          if grep -q 'published-contract/candidate/mail_delegate"' ui/src/mail_delegate/node.rs; then
+            cargo make test-e2e-real-node
+          else
+            cargo make test-e2e-inbox-v2
+          fi
         env:
           # Don't tear down on failure — uploads below capture state.
           FREENET_E2E_KEEP: '1'

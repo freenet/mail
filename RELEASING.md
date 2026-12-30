@@ -149,7 +149,8 @@ What happens, in order:
 1. **Preflight checks** — branch, clean tree, tag availability, key
    present, tools installed, Freenet node reachable, frozen artifacts
    matching their pins (`scripts/check-frozen-artifacts.sh`).
-2. **Test gate** — `cargo make test`, `test-inbox`, `clippy`. Any
+2. **Test gate** — `cargo make test`, `test-inbox`, `clippy`, then
+   `test-e2e-inbox-v2` on real nodes (`FREENET_RELEASE_E2E=0` skips it). Any
    failure aborts.
 3. **First confirmation prompt** — summarizes the steps about to run.
    Type `y` to proceed.

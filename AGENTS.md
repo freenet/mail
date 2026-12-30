@@ -338,7 +338,12 @@ a build with `v1-transition`.
 - **The UI's `v1-transition`:** Compose sends the v0.2.x way to anyone not added
   by a new address (`v2::V1_SEND`). Only `cargo make test-e2e-real-node` and
   `test-e2e-background` build with it, for v0.2.x mail on their nodes. It needs a
-  delegate built with the delegate's own `v1-transition`. The build carries the
+  delegate built with the delegate's own `v1-transition`, so they fail once the
+  UI embeds a frozen release delegate; `release.sh` runs `test-e2e-inbox-v2`.
+  Only this build publishes a token record and token-generator delegate for an
+  identity. Every build publishes a new identity's v0.2.x inbox, because "Share
+  address" gives its address and importing a contact reads their keys from it.
+  The build carries the
   marker `freenet-mail:v1-send-built-in`, which `scripts/check-release-scrub.sh`
   refuses in a production publish.
 

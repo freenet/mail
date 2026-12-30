@@ -76,8 +76,14 @@ function pump(origin: string): () => void {
 
 const app = (page: Page): FrameLocator => page.frameLocator("iframe#app");
 
+/** What each page logged, for `createIdentity`. */
+const consoleOf = new WeakMap<Page, string[]>();
+
 async function open(ctx: BrowserContext, url: string): Promise<Page> {
   const page = await ctx.newPage();
+  const lines: string[] = [];
+  consoleOf.set(page, lines);
+  page.on("console", (m) => lines.push(m.text()));
   await page.goto(url);
   await expect(app(page).locator(".brand-name").first()).toContainText(APP_NAME, {
     timeout: 60_000,
@@ -94,6 +100,18 @@ async function createIdentity(page: Page, alias: string) {
   await expect(a.locator(`${tid(TID.fmIdRow)}[data-alias="${alias}"]`)).toBeVisible({
     timeout: 60_000,
   });
+  // The row also shows after a failed setup, so look at the setup itself.
+  const logged = consoleOf.get(page) ?? [];
+  await expect
+    .poll(
+      () => logged.some((l) => l.includes("own inbox state loaded") && l.includes(`\`${alias}\``)),
+      { message: `${alias}'s inbox for shared addresses is published`, timeout: 120_000 },
+    )
+    .toBe(true);
+  expect(
+    logged.filter((l) => l.includes("publishing identity") && l.includes("failed")),
+    "setting up the identity hit no error",
+  ).toEqual([]);
 }
 
 async function openIdentity(page: Page, alias: string) {
