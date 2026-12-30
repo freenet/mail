@@ -220,10 +220,12 @@ recovery-key codec. Its encoding is pinned per variant in
   error.
 - **Key-only restore:** an identity restored from its recovery key takes its
   inbox over (`CreateInboxV2` with `existing`) and drains and sends as before,
-  since every key derives from the seed. The pass ledger is gone, so passes
-  issued before the restore cannot be renewed: they lapse at expiry, the
-  contact falls back to quarantine (told plainly) and gets a new pass with the
-  next mail. No epoch bump is forced.
+  since every key derives from the seed. The takeover leaves `owner_time` where
+  it was: moving it before a drain would drop the mail that waited, and the node
+  refuses a PUT that holds anything its time no longer admits. The pass ledger
+  is gone, so passes issued before the restore cannot be renewed: they lapse at
+  expiry, the contact falls back to quarantine (told plainly) and gets a new
+  pass with the next mail. No epoch bump is forced.
 - **Imports:** a node refuses to instantiate a module that imports a function
   it does not provide. `scripts/check-delegate-imports.sh` (a step of CI
   `check-drift`, so it blocks) compares the candidate's imports to
@@ -849,8 +851,8 @@ contact's `inbox_wasm_hash` (fallback to `INBOX_CODE_HASH`) — using
 `inbox_key_for` (sender's hash) silently breaks contact recognition
 for cross-version contacts. Currently:
 `ui/src/app/address_book.rs::is_contact_inbox_key`,
-`::lookup_by_bs58`, and the rehydrate + CreateContact prime GETs in
-`ui/src/api.rs` (~1442 and ~2540). `inbox_key_for` is still correct
+`::lookup_by_bs58`, and the prime GETs in `ui/src/api.rs`
+(`prime_contact_inbox` and the `NodeAction::CreateContact` handler). `inbox_key_for` is still correct
 for OWN-identity derivations (own inbox is at the sender's embedded
 hash by construction).
 

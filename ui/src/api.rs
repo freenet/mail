@@ -2423,6 +2423,10 @@ pub(crate) async fn node_comms(
                 // background. A refused or unanswered save is reported.
                 if let Err(e) = crate::app::contact_store::accept(contact.clone()) {
                     crate::log::error(format!("address book rejected contact: {e}"), None);
+                    crate::toast::push_toast_detached(
+                        format!("The contact wasn't saved: {e}."),
+                        crate::toast::ToastLevel::Error,
+                    );
                 } else {
                     // ContactsSection reads ADDRESS_BOOK directly (not via a
                     // Signal) so bump the controller to force re-render.
