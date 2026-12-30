@@ -1037,16 +1037,17 @@ mod tests {
             .map_err(|e| format!("{e}"))
             .unwrap();
 
-        // Sign STATE_UPDATE || owner_ek_bytes — same payload the contract
-        // verifies on every state update. Empty ek for this empty-inbox
-        // fixture; the verify path concatenates an empty slice and matches.
-        let signature: ml_dsa::Signature<MlDsa65> = MlDsaSigner::sign(&signing_key, STATE_UPDATE);
-        let signature_bytes = signature.encode().to_vec();
-
-        // Sanity-check the signature round-trips before we hand it to
-        // validate_state, so test failures point at the right layer.
-        MlDsaVerifier::verify(&verifying_key, STATE_UPDATE, &signature)
-            .expect("ML-DSA sanity check: sign/verify round trip");
+        // The settings are read from the same JSON the state carries, so the
+        // fields it leaves out get the defaults the contract gives them.
+        let last_update = "2022-05-10T00:00:00Z";
+        let settings = r#"{"minimum_tier": "Day1", "private": []}"#;
+        // The state has no `owner_ek_bytes`, which decodes as empty.
+        let signature = Inbox::sign(
+            &signing_key,
+            &[],
+            &serde_json::from_str(settings)?,
+            last_update.parse()?,
+        );
 
         // Construct a valid empty-inbox state, with the signature
         // inlined as a JSON byte array (matching how `Signature =
@@ -1054,14 +1055,11 @@ mod tests {
         let state_bytes = format!(
             r#"{{
             "messages": [],
-            "last_update": "2022-05-10T00:00:00Z",
-            "settings": {{
-                "minimum_tier": "Day1",
-                "private": []
-            }},
+            "last_update": "{last_update}",
+            "settings": {settings},
             "inbox_signature": {}
         }}"#,
-            serde_json::to_string(&signature_bytes).unwrap()
+            serde_json::to_string(&signature)?
         )
         .as_bytes()
         .to_vec();

@@ -89,7 +89,7 @@ fn validate_rejects_wrong_owner_signature() {
 #[test]
 fn validate_accepts_signed_inbox_with_nonempty_ek() {
     // Positive control: a state with a non-empty `owner_ek_bytes` signed
-    // correctly under `STATE_UPDATE || owner_ek_bytes` must validate.
+    // correctly (see `sign_payload`) must validate.
     // Without this, the negative tests below could pass for the wrong
     // reason (e.g. the helper always producing an invalid state).
     let owner_sk = make_inbox_keypair();
@@ -112,8 +112,8 @@ fn validate_accepts_signed_inbox_with_nonempty_ek() {
 
 #[test]
 fn validate_rejects_swapped_ek() {
-    // #249 security: the signature payload is `STATE_UPDATE ||
-    // owner_ek_bytes`, so swapping `owner_ek_bytes` post-signing must
+    // #249 security: the signature payload covers `owner_ek_bytes`
+    // (see `sign_payload`), so swapping `owner_ek_bytes` post-signing must
     // be rejected. Attack: a peer rebroadcasting an observed State
     // tampers with the ek to point at their own key. Without binding
     // the ek to the signature, encrypted messages would be diverted.
@@ -143,8 +143,8 @@ fn validate_rejects_swapped_ek() {
 
 #[test]
 fn validate_rejects_empty_ek_when_signed_with_nonempty_ek() {
-    // Downgrade attack: the signature is over `STATE_UPDATE ||
-    // real_ek` but the state advertises `owner_ek_bytes = []`. Without
+    // Downgrade attack: the signature covers `real_ek` but the state
+    // advertises `owner_ek_bytes = []`. Without
     // the ek being in the signed payload, this would let a peer strip
     // the ek (denying new contact-imports because
     // `decode_import_fetch` rejects empty-ek states).

@@ -440,7 +440,7 @@ cargo make build                 # Release build of the UI (contract WASM is fro
 cargo make dev                   # Local Dioxus dev server
 cargo make dev-example           # Offline dev server (mock data, no node)
 cargo make test                  # Run all tests
-cargo make test-inbox            # Run inbox contract integration tests
+cargo make test-inbox            # Run the inbox contract's unit and integration tests
 cargo make clippy                # Lint
 cargo make run-node              # Start local Freenet node
 
@@ -512,7 +512,7 @@ peers; used by `publish-email-test`/`publish-all`/tests) vs. `freenet network`
 ```bash
 cargo make test                     # All tests: the workspace, then every out-of-workspace crate
 cargo make clippy                   # Clippy on the same set
-cargo make test-inbox               # Inbox contract integration tests (needs --features contract)
+cargo make test-inbox               # Inbox contract unit and integration tests, with --features contract
 cargo make check-golden-capture     # Re-capture wire-v1's fixtures through the frozen crates
 cargo make test-ui-playwright       # Playwright E2E tests (build + serve + test)
 cargo make test-ui-playwright-setup # One-time: install Playwright browsers
