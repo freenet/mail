@@ -640,6 +640,7 @@ impl AftRecords {
     }
 
     /// Whether the page holds a token record for `identity`.
+    #[cfg(test)]
     pub fn has_record(identity: &Identity) -> bool {
         RECORDS.with(|recs| recs.borrow().contains_key(identity))
     }

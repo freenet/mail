@@ -113,8 +113,8 @@ test("a v0.2.7 identity and its archive arrive from the frozen delegates", async
 
     // The seeded identity has no v1 inbox, so it arrives unconfirmed. Sending
     // asks the user to confirm it, and confirming must resume the send on a
-    // real node, through the identity's v2 inbox. (Confirming still waits for
-    // the v0.2.x token record.) An offline test cannot show this.
+    // real node, through the identity's v2 inbox, which confirming waits for.
+    // An offline test cannot show this.
     const burger = app.locator('[data-testid="fm-hamburger"]');
     if (await burger.isVisible().catch(() => false)) await burger.click();
     await app.locator('[data-testid="fm-compose-btn"]').click();
@@ -225,6 +225,32 @@ test("a v0.2.7 identity and its archive arrive from the frozen delegates", async
       app.locator('[data-testid="fm-v2-outcome"]').filter({ hasText: "may need to update Mail" }),
       "Send says it too",
     ).toBeVisible({ timeout: 90_000 });
+
+    // A new identity, in a build that sends as a release does: its setup
+    // finishes with no error. The row shows after a failed setup too, so the
+    // log says which it was.
+    const logged: string[] = [];
+    page.on("console", (m) => logged.push(m.text()));
+    await page.goto("");
+    await expect(identity).toBeVisible({ timeout: 120_000 });
+    await app.locator('[data-testid="fm-id-create"]').click();
+    await app.locator('[data-testid="fm-create-alias-input"]').fill("newcomer");
+    await app.locator('[data-testid="fm-create-submit"]').click();
+    await app.locator('[data-testid="fm-create-confirm"]').click();
+    await expect(
+      app.locator('[data-testid="fm-id-row"][data-alias="newcomer"]'),
+      "the new identity is listed",
+    ).toBeVisible({ timeout: 60_000 });
+    await expect
+      .poll(
+        () => logged.some((l) => l.includes("own inbox state loaded") && l.includes("`newcomer`")),
+        { message: "the new identity's inbox is published", timeout: 60_000 },
+      )
+      .toBe(true);
+    expect(
+      logged.filter((l) => l.includes("publishing identity") && l.includes("failed")),
+      "setting up the new identity hit no error",
+    ).toEqual([]);
     expect(pumpError, "the permission pump hit an error").toBeNull();
   } finally {
     clearInterval(pump);

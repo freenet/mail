@@ -142,6 +142,18 @@ if grep -q '^cargo make publish-production$' "$ROOT/scripts/release.sh"; then
 else
     fail "release.sh does not publish through publish-production"
 fi
+if grep -q '^    cargo make test-e2e-legacy-migration$' "$ROOT/scripts/release.sh"; then
+    pass "release.sh tests the move from v0.2.x before it publishes"
+else
+    fail "release.sh does not test the move from v0.2.x before it publishes"
+fi
+# A release embeds a delegate that refuses the v0.2.x way of sending.
+if grep -q '^    cargo make test-e2e-inbox-v2$' "$ROOT/scripts/release.sh" \
+    && ! grep -q '^ *cargo make test-e2e-real-node' "$ROOT/scripts/release.sh"; then
+    pass "release.sh tests sending the way a release sends"
+else
+    fail "release.sh does not test sending the way a release sends"
+fi
 if task test-e2e-legacy-migration | grep -q 'FREENET_MAIL_SCRUB=1 FREENET_MAIL_SCRUB_ISO=1 .*cargo make publish-email-iso'; then
     pass "test-e2e-legacy-migration builds with the flag, for the harness's nodes"
 else
