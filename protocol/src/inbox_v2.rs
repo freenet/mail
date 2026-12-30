@@ -46,6 +46,8 @@ pub const PER_INVITE: usize = 2;
 pub const QUARANTINE_SLOTS: usize = 16;
 pub const PER_GHOST: usize = 2;
 pub const MAX_REVOKED: usize = 4096;
+/// Past it the contract keeps the smallest pass ids.
+pub const MAX_USAGE: usize = 1024;
 pub const MAX_TOMBSTONES: usize = 4096;
 /// The largest state the contract accepts.
 pub const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024 + 256 * 1024;
