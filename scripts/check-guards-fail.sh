@@ -445,7 +445,7 @@ dt "inbox v2: a page's Ghost Key proof counts only as the node holds it" "$D/inb
     'owner_update(s, &me, &state, change, now, &mut rng, DRAIN_BATCH, true)' \
     a_page_state_admission_is_checked_before_it_counts
 dt "inbox v2: a page's invite use is checked before it counts" "$D/inbox_v2.rs" \
-    '&& issued_here(me, m, cert, msg_sig)' '&& (issued_here(me, m, cert, msg_sig) || true)' \
+    '&& issued_here(me, id, m, cert, msg_sig)' '&& (issued_here(me, id, m, cert, msg_sig) || true)' \
     a_page_state_admission_is_checked_before_it_counts
 dt "inbox v2: an invite's use is published without a tombstone" "$D/inbox_v2.rs" \
     'let needs_owner = !usage.is_empty()
@@ -455,11 +455,38 @@ dt "inbox v2: an invite's use is due until the inbox shows it" "$D/inbox_v2.rs" 
     'rec.usage_due.extend(&drained.usage);' 'rec.usage_due = drained.usage.clone();' \
     an_invites_use_is_published_again_when_its_update_was_lost
 dt "inbox v2: an invite's use counts only what left the inbox" "$D/inbox_v2.rs" \
-    'let gone = count(gone.count());' 'let gone = { let _ = gone; count(e.drained.len()) };' \
+    'let gone = gone(&e, tombstones, owner_time);' 'let gone = count(e.drained.len());' \
     an_invites_use_waits_for_the_message_it_counts_to_leave,an_invites_use_with_the_tombstones_full_counts_what_left
 dt "inbox v2: a use the full usage set cuts is not signed" "$D/inbox_v2.rs" \
     'if gone > shown && !cut {' 'if gone > shown {' \
     a_use_the_full_usage_set_would_cut_is_not_signed_again
+dt "inbox v2: a page cannot count one message as many uses" "$D/inbox_v2.rs" \
+    '    if own_id != **id {' '    if false && own_id != **id {' \
+    a_page_cannot_count_one_message_as_many_uses
+dt "inbox v2: an invite's use counts though its message does not open" "$D/inbox_v2.rs" \
+    '        note_use(me, rec, id, m, sender, &mut out);' \
+    '        if sender.is_some() { note_use(me, rec, id, m, sender, &mut out); }' \
+    an_invites_use_is_counted_for_mail_that_does_not_open
+dt "inbox v2: an invite's use waits for a ledger entry that reads as absent" "$D/inbox_v2.rs" \
+    'Ok(false)) => {}
+            _ => continue,' 'Ok(_)) => {}
+            _ => continue,' \
+    an_invites_use_outlives_a_ledger_that_fails
+dt "inbox v2: an invite's use waits for a ledger entry that refuses a write" "$D/inbox_v2.rs" \
+    'if changed && save(s, at, &e, generation).is_err() {' 'if changed && save(s, at, &e, generation).is_err() && false {' \
+    an_invites_use_outlives_a_ledger_that_fails
+dt "inbox v2: the uses that wait for the ledger are bounded" "$D/inbox_v2.rs" \
+    '        && rec.uncounted.len() < MAX_UNCOUNTED' '' \
+    uses_that_wait_for_the_ledger_are_bounded
+dt "inbox v2: republishing carries no more uses than the contract takes" "$D/inbox_v2.rs" \
+    'used.into_iter().take(w::MAX_USAGE)' 'used' \
+    an_update_carries_no_more_uses_than_the_contract_takes
+dt "inbox v2: a use its ledger entry would not take stays due" "$D/inbox_v2.rs" \
+    'if (!waiting && shown >=' 'if ((true || !waiting) && shown >=' \
+    an_invites_use_outlives_a_ledger_that_fails
+dt "inbox v2: republishing keeps the invites' uses" "$D/inbox_v2.rs" \
+    '            if gone > 0 {' '            if false && gone > 0 {' \
+    an_inbox_signed_again_keeps_its_invites_uses
 dt "inbox v2: an update carries no more uses than the contract takes" "$D/inbox_v2.rs" \
     'if out.len() == w::MAX_USAGE {' 'if false {' \
     an_update_carries_no_more_uses_than_the_contract_takes

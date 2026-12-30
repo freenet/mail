@@ -2905,6 +2905,9 @@ fn an_update_carries_no_more_uses_than_the_contract_takes() {
     assert_eq!(delta.usage.len(), w::MAX_USAGE);
     world.publish(&a, &u);
     assert!(world.state(&a).messages.is_empty());
+    // Signed again for a network that lost it, the inbox is a valid state too.
+    let again = lost_and_signed_again(&mut world, &a);
+    assert_eq!(again.usage.len(), w::MAX_USAGE);
 }
 
 /// The contract keeps the `MAX_USAGE` smallest pass ids: a count it would cut
@@ -2962,6 +2965,237 @@ fn a_use_the_full_usage_set_would_cut_is_not_signed_again() {
             "above: {above}, expired: {expired}"
         );
     }
+}
+
+/// `a`'s inbox signed again from its record, as for a network that lost it.
+fn lost_and_signed_again(world: &mut World, a: &Addr) -> w::InboxState {
+    let Ok(Reply::InboxV2State(state)) = world.call_as(a, Op::RepublishInboxV2 { addr: *a }) else {
+        panic!("republish");
+    };
+    let state = state.into_vec();
+    assert!(freenet_email_inbox_v2::is_valid(
+        &Rules::V1,
+        &world.params(a),
+        &state
+    ));
+    world.inboxes.insert(*a, state);
+    world.state(a)
+}
+
+/// The network lost the inbox after an invite was used: signed again, it
+/// still says so, and the invite admits only what it had left.
+#[test]
+fn an_inbox_signed_again_keeps_its_invites_uses() {
+    // With the message's tombstone still needed, and long past it.
+    for later in [3600, 5 * DAY] {
+        let (mut world, a, c, id) = with_invite(2);
+        assert!(world.send(&c, &a, "first").1);
+        settle(&mut world);
+        world.advance(later);
+        settle(&mut world);
+        assert!(world.record(&a).usage_due.is_empty(), "seen published");
+        let again = lost_and_signed_again(&mut world, &a);
+        assert_eq!(again.usage[&id].used, 1, "{later} s later");
+        assert!(send_unaware_of_usage(&mut world, &c, &a, "second"));
+        settle(&mut world);
+        assert_eq!(used(&world, &a, &id), Some(2));
+        assert!(!send_unaware_of_usage(&mut world, &c, &a, "a third"));
+        // Lost once more, before any update.
+        let again = lost_and_signed_again(&mut world, &a);
+        assert_eq!(again.usage[&id].used, 2);
+        settle(&mut world);
+        assert!(world.record(&a).usage_due.is_empty(), "seen again");
+    }
+}
+
+/// Only what the contract would keep is signed again: nothing for an unused
+/// invite, a revoked one, or one past its expiry.
+#[test]
+fn an_inbox_signed_again_carries_only_live_uses() {
+    let (mut world, a, c, id) = with_invite(2);
+    assert!(lost_and_signed_again(&mut world, &a).usage.is_empty());
+    assert!(world.send(&c, &a, "first").1);
+    settle(&mut world);
+    let mut revoked = world.clone();
+    revoked.change(
+        &a,
+        OwnerChange::Revoke {
+            pass_id: freenet_mail_protocol::PassId(*id),
+        },
+    );
+    let again = lost_and_signed_again(&mut revoked, &a);
+    assert!(again.revoked.contains_key(&id));
+    assert!(again.usage.is_empty());
+    // Past its expiry, before any prune has seen the ledger entry.
+    let expiry = world.ledger(&a, &id[..]).max_expiry;
+    world.advance(expiry + 3 * DAY - world.env.now.unwrap());
+    edit_record(&mut world, &a, |rec| {
+        rec.max_owner_time = expiry + 3 * DAY;
+    });
+    let again = lost_and_signed_again(&mut world, &a);
+    assert!(again.usage.is_empty());
+    assert!(world.record(&a).usage_due.is_empty());
+}
+
+/// A message signed with `pass` whose ciphertext nobody can open.
+fn junk_by(world: &World, a: &Addr, pass: &w::Pass, n: u8) -> (w::B32, w::Message) {
+    use ed25519_dalek::Signer as _;
+    let sent_time = v2::sent_time_for(
+        world.env.now.unwrap(),
+        world.state(a).time.owner_time,
+        w::QUARANTINE_FORWARD,
+    );
+    let ciphertext = vec![n; w::CIPHERTEXT_SIZES[0]];
+    let hash = *blake3::hash(&ciphertext).as_bytes();
+    let sig = ed25519_dalek::SigningKey::from_bytes(&pass.pass_sk)
+        .sign(&w::admit_bytes(&a.0, sent_time, &hash));
+    let id = w::message_id(&a.0, &hash, sent_time, w::KIND_PASS, &pass.cert.pass_id[..]);
+    let m = w::Message {
+        ciphertext: ByteBuf::from(ciphertext),
+        sent_time,
+        admission: w::Admission::Pass {
+            cert: pass.cert.clone(),
+            msg_sig: ByteArray::new(sig.to_bytes()),
+        },
+    };
+    (ByteArray::new(id), m)
+}
+
+/// Put `m` in `a`'s inbox if the contract admits it.
+fn deliver(world: &mut World, a: &Addr, (id, m): (w::B32, w::Message)) -> bool {
+    let delta = InboxDelta {
+        messages: [(id, m)].into(),
+        ..InboxDelta::default()
+    };
+    world.publish(a, &w::encode(&delta));
+    w::delivered(&world.state(a), &id)
+}
+
+/// A message that does not open was still admitted by the invite, so it is
+/// one of its uses: an invite cannot send such messages without end.
+#[test]
+fn an_invites_use_is_counted_for_mail_that_does_not_open() {
+    let mut world = World::new();
+    let a = world.identity("alice");
+    let invite = world.issue(&a, None, Some(2));
+    let id = invite.cert.pass_id;
+    for n in 1..=2 {
+        let junk = junk_by(&world, &a, &invite, n);
+        assert!(deliver(&mut world, &a, junk));
+        settle(&mut world);
+        assert!(world.state(&a).messages.is_empty());
+        assert_eq!(used(&world, &a, &id), Some(n));
+    }
+    let junk = junk_by(&world, &a, &invite, 3);
+    assert!(!deliver(&mut world, &a, junk), "the invite is spent");
+    assert!(world.inbound(&a).is_empty());
+    assert_eq!(world.ledger(&a, &id[..]).contact, None, "nobody known");
+}
+
+/// A page's state is not the contract's: one message under many ids is not
+/// many uses.
+#[test]
+fn a_page_cannot_count_one_message_as_many_uses() {
+    let mut world = World::new();
+    let a = world.identity("alice");
+    let invite = world.issue(&a, None, Some(5));
+    let id = invite.cert.pass_id;
+    let (real, m) = junk_by(&world, &a, &invite, 1);
+    let honest = world.inboxes[&a].clone();
+    let mut st = world.state(&a);
+    st.messages.insert(real, m.clone());
+    for n in 0..3 {
+        st.messages.insert(ByteArray::new([n; 32]), m.clone());
+    }
+    world.inboxes.insert(a, w::encode(&st));
+    world.update(&a, OwnerChange::Drain).unwrap();
+    world.inboxes.insert(a, honest);
+    let counted: Vec<_> = world.ledger(&a, &id[..]).drained.into_keys().collect();
+    assert_eq!(counted, [real]);
+}
+
+/// The invite's ledger entry cannot be read (or written) while its message
+/// is drained: the message leaves the inbox and the time moves all the same,
+/// and the use is counted once the entry is back.
+#[test]
+fn an_invites_use_outlives_a_ledger_that_fails() {
+    for fault in ["reads as absent", "does not decode", "refuses a write"] {
+        let (mut world, a, c, id) = with_invite(1);
+        assert!(world.send(&c, &a, "by invite").1);
+        let whole = ledger_bytes(&mut world, &a, &id).clone();
+        let at = v2::item(freenet_mail_protocol::ItemKind::PassLedger, &a, &id[..]);
+        let key = crate::store::Space::new(&mut world.env, Origin([PROD; 32]))
+            .full_key(&crate::store::item_rel(&at));
+        let key = String::from_utf8(key).unwrap();
+        match fault {
+            "reads as absent" => world.env.faults = Some(Faults::blind(&key)),
+            "does not decode" => ledger_bytes(&mut world, &a, &id).truncate(whole.len() - 1),
+            _ => world.env.fail_keys_containing = Some(key),
+        }
+        let before = world.state(&a).time.owner_time;
+        world.advance(3 * DAY);
+        settle(&mut world);
+        assert_eq!(texts(&world.inbound(&a)), ["by invite"], "{fault}");
+        assert!(world.state(&a).messages.is_empty(), "{fault}");
+        assert!(
+            world.state(&a).time.owner_time > before + 2 * DAY,
+            "{fault}"
+        );
+        assert_eq!(used(&world, &a, &id), None, "{fault}");
+        world.env.faults = None;
+        world.env.fail_keys_containing = None;
+        if fault == "does not decode" {
+            *ledger_bytes(&mut world, &a, &id) = whole;
+        }
+        settle(&mut world);
+        assert_eq!(used(&world, &a, &id), Some(1), "{fault}");
+        assert!(!send_unaware_of_usage(&mut world, &c, &a, "a second"));
+        let e = world.ledger(&a, &id[..]);
+        assert_eq!(e.contact, Some(ByteArray::new(c.0)), "{fault}");
+    }
+}
+
+/// The uses that wait for their ledger entry are bounded, and one past the
+/// bound never holds its message in the inbox. Those of an invite that is gone
+/// or dead wait no more.
+#[test]
+fn uses_that_wait_for_the_ledger_are_bounded() {
+    let (mut world, a, c, id) = with_invite(2);
+    let now = world.env.now.unwrap();
+    let waiting = |pass_id: w::B16, expiry: u64| v2::InviteUse {
+        pass_id,
+        sent_time: now,
+        expiry,
+        from: None,
+    };
+    let numbered = |n: usize| {
+        let mut other = [0xee; 32];
+        other[..8].copy_from_slice(&n.to_be_bytes());
+        ByteArray::new(other)
+    };
+    edit_record(&mut world, &a, |rec| {
+        rec.uncounted = (0..v2::MAX_UNCOUNTED)
+            .map(|n| (numbered(n), waiting(ByteArray::new([7; 16]), now + DAY)))
+            .collect();
+    });
+    assert!(world.send(&c, &a, "first").1);
+    world.change(&a, OwnerChange::Drain);
+    assert_eq!(texts(&world.inbound(&a)), ["first"]);
+    assert!(world.state(&a).messages.is_empty());
+    assert!(
+        world.ledger(&a, &id[..]).drained.is_empty(),
+        "past the bound"
+    );
+    assert!(world.record(&a).uncounted.is_empty(), "no such invite");
+    // With room again, the next is counted; a dead invite's is dropped.
+    edit_record(&mut world, &a, |rec| {
+        rec.uncounted = [(numbered(0), waiting(id, DAY))].into();
+    });
+    assert!(world.send(&c, &a, "second").1);
+    settle(&mut world);
+    assert_eq!(world.ledger(&a, &id[..]).drained.len(), 1);
+    assert_eq!(used(&world, &a, &id), Some(1));
+    assert!(world.record(&a).uncounted.is_empty());
 }
 
 /// A takeover days after the inbox last moved its time: mail that waited,

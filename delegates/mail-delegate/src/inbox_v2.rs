@@ -81,6 +81,9 @@ pub const CLOCK_LAG: u64 = 12 * 3600;
 pub const MAX_INVITES: usize = 1024;
 /// Ledger entries one time advance looks at for pruning.
 pub const PRUNE_PER_CALL: usize = 64;
+/// Uses that wait for a ledger entry that fails ([`InboxRecord::uncounted`]).
+/// Past it a use is not counted: the record must stay small enough to save.
+pub const MAX_UNCOUNTED: usize = 1024;
 /// What a send's `reseal_at` keeps in hand for clock skew and propagation.
 pub const RESEAL_MARGIN: u64 = 6 * 3600;
 
@@ -247,6 +250,22 @@ pub struct InboxRecord {
     /// lost update nor one that needs no tombstone leaves an invite unspent.
     #[serde(default)]
     pub usage_due: BTreeSet<B16>,
+    /// Drained invite messages not yet in their invite's ledger entry
+    /// ([`record_uses`]). Empty unless an entry fails to read or write: the
+    /// use waits here, so its message need not wait in the inbox.
+    #[serde(default)]
+    pub uncounted: BTreeMap<B32, InviteUse>,
+}
+
+/// One message an invite admitted.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InviteUse {
+    pub pass_id: B16,
+    pub sent_time: u64,
+    /// The invite's expiry: past it the use no longer matters.
+    pub expiry: u64,
+    /// Who sent it, if it opened.
+    pub from: Option<B24>,
 }
 
 /// See [`InboxRecord::inherited_revoked`].
@@ -502,6 +521,7 @@ pub fn create_inbox(
         signed_owner: None,
         inherited_revoked: None,
         usage_due: BTreeSet::new(),
+        uncounted: BTreeMap::new(),
     };
     let mut state = match existing {
         None => None,
@@ -559,7 +579,10 @@ pub fn create_inbox(
 /// state leaves. It carries every revocation still live at its time, signed
 /// again from the ledger, so a revoked pass stays refused; one a takeover
 /// inherited has no ledger entry, and while one may be live the epoch is
-/// bumped with no grace instead. Should the network hold the inbox after all,
+/// bumped with no grace instead. It carries the live counts of used invites
+/// too, except those a takeover inherited: such an invite may admit its
+/// messages again until it expires (14 days at most), which is not worth a
+/// bump that costs every contact their pass. Should the network hold the inbox after all,
 /// the state merges into it as an owner change would.
 ///
 /// [`Op::RepublishInboxV2`]: freenet_mail_protocol::Op::RepublishInboxV2
@@ -593,9 +616,12 @@ pub fn republish_inbox(s: &mut Space<'_>, addr: &Addr) -> OpResult {
     {
         rec.inherited_revoked = None;
     }
+    record_uses(s, &me, &mut rec, owner_time);
     // The ledger holds at most `MAX_MESSAGES` (4096) entries, so this is
-    // never more than a state holds.
-    let revoked = live_revocations(s, &me, &rec, owner_time)?;
+    // never more revocations than a state holds.
+    let (revoked, used) = live_ledger(s, &me, &rec, owner_time)?;
+    // Due until an inbox shows them, as in any other update.
+    rec.usage_due.extend(used.iter().map(|(id, ..)| *id));
     rec.max_version = version;
     rec.max_owner_time = owner_time;
     let signed = sign_owner(&me, &rec, version, rec.tombstones.clone());
@@ -607,7 +633,8 @@ pub fn republish_inbox(s: &mut Space<'_>, addr: &Addr) -> OpResult {
         owner: signed,
         time: sign_time(&me, owner_time),
         revoked,
-        usage: BTreeMap::new(),
+        // The contract refuses more, and keeps the smallest pass ids.
+        usage: sign_usage(&me, used.into_iter().take(w::MAX_USAGE), version),
         messages: BTreeMap::new(),
     };
     Ok(Reply::InboxV2State(ByteBuf::from(w::encode(&full))))
@@ -624,7 +651,7 @@ fn oldest_epoch(rec: &InboxRecord, owner_time: u64) -> u32 {
 
 /// Whether the contract keeps a revocation of `expiry` and `epoch` at
 /// `owner_time`: the opposite of what [`prunable`] lets a revoked ledger
-/// entry go on.
+/// entry go on. A pass of that expiry and epoch is admitted no longer either.
 fn revocation_live(rec: &InboxRecord, expiry: u64, epoch: u32, owner_time: u64) -> bool {
     expiry.saturating_add(w::WINDOW_BACK) > owner_time && epoch >= oldest_epoch(rec, owner_time)
 }
@@ -641,17 +668,21 @@ fn sign_revocation(me: &Me, pass_id: &B16, expiry: u64, epoch: u32) -> w::Revoca
     }
 }
 
-/// Every revocation the inbox must carry at `owner_time`. The ledger keeps
-/// what each revocation signs (its largest expiry and its epoch), so each is
-/// signed again from there. A ledger entry that cannot be read fails the
-/// call: a missing revocation would let the pass back in.
-fn live_revocations(
+/// A count to sign: pass id, used, expiry.
+type Use = (B16, u8, u64);
+
+/// Every revocation the inbox must carry at `owner_time`, and the count of
+/// every live invite used (by pass id). The ledger keeps what each signs, so
+/// each is signed again from there. A ledger entry that cannot be read fails
+/// the call: without its revocation or count the pass would be let back in.
+fn live_ledger(
     s: &mut Space<'_>,
     me: &Me,
     rec: &InboxRecord,
     owner_time: u64,
-) -> Result<BTreeMap<B16, w::Revocation>, Failure> {
+) -> Result<(BTreeMap<B16, w::Revocation>, Vec<Use>), Failure> {
     let mut out = BTreeMap::new();
+    let mut used = Vec::new();
     let (_, ids) = s.index(&crate::store::index_rel(
         ItemKind::PassLedger,
         Some(&me.addr),
@@ -678,9 +709,14 @@ fn live_revocations(
                 pass_id,
                 sign_revocation(me, &pass_id, e.max_expiry, e.revoked_epoch),
             );
+        } else if !e.revoked && revocation_live(rec, e.max_expiry, e.epoch, owner_time) {
+            let gone = gone(&e, &rec.tombstones, owner_time);
+            if gone > 0 {
+                used.push((pass_id, gone, e.max_expiry));
+            }
         }
     }
-    Ok(out)
+    Ok((out, used))
 }
 
 // ── Passes ──────────────────────────────────────────────────────────────────
@@ -1259,7 +1295,7 @@ fn keep_drained_pass(
 #[derive(Default)]
 struct Drained {
     tombstones: Vec<(B32, u64)>,
-    /// Invites this drain counted a message of.
+    /// Invites this drain drained a message of.
     usage: BTreeSet<B16>,
     /// Stranger messages drained, stored or not, with their sender.
     strangers: Vec<(B32, Option<B24>)>,
@@ -1315,7 +1351,9 @@ fn drain(
             continue;
         }
         let mut stranger = matches!(m.admission, Admission::Quarantine { .. }).then_some(None);
+        let mut sender = None;
         if let Some(opened) = sealing::open(&me.keys, &me.addr.0, id, m) {
+            sender = Some(ByteArray::new(address_of(&opened.sender_vk).0));
             match store_opened(s, me, rec, id, m, opened, proven.contains(id), &mut out) {
                 Ok(from) => stranger = from.map(Some),
                 Err(_) => {
@@ -1327,6 +1365,7 @@ fn drain(
         if let Some(from) = stranger {
             out.strangers.push((*id, from));
         }
+        note_use(me, rec, id, m, sender, &mut out);
         out.tombstones.push((*id, m.sent_time));
     }
     Ok(out)
@@ -1364,10 +1403,20 @@ fn proven_ghosts(
 }
 
 /// Whether `cert` and `msg_sig` are a pass this identity issued, signing
-/// this message: what the contract checked, checked again for a page's
-/// state before an invite's use is counted.
-fn issued_here(me: &Me, m: &w::Message, cert: &w::PassCert, msg_sig: &w::B64) -> bool {
+/// this message, whose id is `id`: what the contract checked, checked again
+/// for a page's state before an invite's use is counted.
+fn issued_here(me: &Me, id: &B32, m: &w::Message, cert: &w::PassCert, msg_sig: &w::B64) -> bool {
     let ct_hash = *blake3::hash(&m.ciphertext).as_bytes();
+    let own_id = w::message_id(
+        &me.addr.0,
+        &ct_hash,
+        m.sent_time,
+        w::KIND_PASS,
+        cert.pass_id.as_slice(),
+    );
+    if own_id != **id {
+        return false;
+    }
     let genuine_cert = me
         .issuer
         .verifying_key()
@@ -1515,20 +1564,94 @@ fn store_opened(
         store_inbound(s, me, rec, id, &inbound, out)?;
         out.stored += 1;
     }
+    Ok((quarantine && !contact).then_some(from))
+}
+
+/// Note drained message `id` as a use of the invite that admitted it. The
+/// admission alone decides: a message that does not open took one of the
+/// invite's places in the inbox like any other. `from` is who sent it, if
+/// it opened.
+fn note_use(
+    me: &Me,
+    rec: &mut InboxRecord,
+    id: &B32,
+    m: &w::Message,
+    from: Option<B24>,
+    out: &mut Drained,
+) {
     if let Admission::Pass { cert, msg_sig } = &m.admission
         && matches!(cert.class, PassClass::Invite { .. })
-        && issued_here(me, m, cert, msg_sig)
+        && issued_here(me, id, m, cert, msg_sig)
+        && rec.uncounted.len() < MAX_UNCOUNTED
     {
-        let at = item(ItemKind::PassLedger, &me.addr, cert.pass_id.as_slice());
-        if let Some((generation, mut e)) = load::<LedgerEntry>(s, &at)? {
-            if e.drained.insert(*id, m.sent_time).is_none() || e.contact.is_none() {
-                e.contact.get_or_insert(ByteArray::new(sender.0));
-                save(s, at, &e, generation)?;
-            }
-            out.usage.insert(cert.pass_id);
-        }
+        let one = InviteUse {
+            pass_id: cert.pass_id,
+            sent_time: m.sent_time,
+            expiry: cert.expiry,
+            from,
+        };
+        rec.uncounted.insert(*id, one);
+        out.usage.insert(cert.pass_id);
     }
-    Ok((quarantine && !contact).then_some(from))
+}
+
+/// Move the uses noted in `rec` into their invites' ledger entries. An entry
+/// that fails to read or write leaves its uses in the record for a later
+/// call: the host answers a failed read with nothing, so only an entry known
+/// to be gone, or an invite that is dead, drops them.
+fn record_uses(s: &mut Space<'_>, me: &Me, rec: &mut InboxRecord, owner_time: u64) {
+    rec.uncounted
+        .retain(|_, u| u.expiry.saturating_add(w::WINDOW_BACK) > owner_time);
+    let passes: BTreeSet<B16> = rec.uncounted.values().map(|u| u.pass_id).collect();
+    for pass_id in passes {
+        let at = item(ItemKind::PassLedger, &me.addr, pass_id.as_slice());
+        match load::<LedgerEntry>(s, &at) {
+            Ok(Some((generation, mut e))) => {
+                let mut changed = false;
+                for (id, u) in rec.uncounted.iter().filter(|(_, u)| u.pass_id == pass_id) {
+                    changed |= e.drained.insert(*id, u.sent_time).is_none();
+                    if e.contact.is_none() && u.from.is_some() {
+                        e.contact = u.from;
+                        changed = true;
+                    }
+                }
+                if changed && save(s, at, &e, generation).is_err() {
+                    continue;
+                }
+            }
+            Ok(None) if matches!(crate::handlers::listed_but_unreadable(s, &at), Ok(false)) => {}
+            _ => continue,
+        }
+        rec.uncounted.retain(|_, u| u.pass_id != pass_id);
+    }
+}
+
+/// How many of the messages drained under `e` an inbox with `tombstones` at
+/// `owner_time` keeps out. A message it leaves in (the tombstones are full)
+/// already takes one of the invite's places: counted too, it would take two,
+/// and the contract would drop another message nobody has drained.
+fn gone(e: &LedgerEntry, tombstones: &BTreeMap<B32, u64>, owner_time: u64) -> u8 {
+    let gone = e.drained.iter().filter(|(id, sent)| {
+        tombstones.contains_key(*id) || sent.saturating_add(w::WINDOW_BACK) < owner_time
+    });
+    u8::try_from(gone.count()).unwrap_or(u8::MAX)
+}
+
+/// The usage entries for `uses`, signed with owner version `v`.
+fn sign_usage(me: &Me, uses: impl IntoIterator<Item = Use>, v: u64) -> BTreeMap<B16, w::PassUsage> {
+    uses.into_iter()
+        .map(|(pass_id, used, expiry)| {
+            let bytes = w::usage_bytes(&me.addr.0, &pass_id, used, expiry, v);
+            let entry = w::PassUsage {
+                pass_id,
+                used,
+                expiry,
+                owner_version: v,
+                sig: ByteArray::new(me.issuer.sign(&bytes).to_bytes()),
+            };
+            (pass_id, entry)
+        })
+        .collect()
 }
 
 /// Whether `u` is an entry this identity signed for `id`, as the contract
@@ -1544,10 +1667,10 @@ fn genuine_usage(me: &Me, id: &B16, u: &w::PassUsage, owner_version: u64) -> boo
             .is_ok()
 }
 
-/// The counts to sign now, of the invites in `rec.usage_due`: pass id, used,
-/// expiry. `tombstones` and `owner_time` are what this update signs. An
-/// invite is due until `state` shows its whole count, or the contract would
-/// drop the entry as dead.
+/// The counts to sign now, of the invites in `rec.usage_due`. `tombstones`
+/// and `owner_time` are what this update signs. An invite is due until
+/// `state` shows its whole count, or the contract would drop the entry as
+/// dead.
 fn due_usage(
     s: &Space<'_>,
     me: &Me,
@@ -1555,7 +1678,7 @@ fn due_usage(
     state: &InboxState,
     tombstones: &BTreeMap<B32, u64>,
     owner_time: u64,
-) -> Vec<(B16, u8, u64)> {
+) -> Vec<Use> {
     let dead = |expiry: u64| expiry.saturating_add(w::WINDOW_BACK) <= owner_time;
     let count = |n: usize| u8::try_from(n).unwrap_or(u8::MAX);
     let live: BTreeSet<&B16> = state
@@ -1585,20 +1708,15 @@ fn due_usage(
             .get(&id)
             .filter(|u| genuine_usage(me, &id, u, state.owner.version))
             .map_or(0, |u| u.used);
-        if shown >= count(e.drained.len()) || dead(e.max_expiry) {
+        // Uses the entry would not take yet are still to be counted.
+        let waiting = rec.uncounted.values().any(|u| u.pass_id == id);
+        if (!waiting && shown >= count(e.drained.len())) || dead(e.max_expiry) {
             rec.usage_due.remove(&id);
             continue;
         }
         // The contract would cut it, and it would be signed on every update.
         let cut = live.len() >= w::MAX_USAGE && live.last().is_some_and(|last| id > **last);
-        // Only what this update keeps out of the inbox. A message it leaves
-        // there (the tombstones are full) already takes one of the invite's
-        // places: counted too, it would take two, and the contract would drop
-        // another message nobody has drained.
-        let gone = e.drained.iter().filter(|(mid, sent)| {
-            tombstones.contains_key(*mid) || sent.saturating_add(w::WINDOW_BACK) < owner_time
-        });
-        let gone = count(gone.count());
+        let gone = gone(&e, tombstones, owner_time);
         if gone > shown && !cut {
             out.push((id, gone, e.max_expiry));
         }
@@ -1701,6 +1819,7 @@ pub(crate) fn owner_update(
     note_foreign(&mut rec, &state.owner, now);
     let drained = drain(s, me, &mut rec, state, limit, from_node)?;
     rec.usage_due.extend(&drained.usage);
+    record_uses(s, me, &mut rec, state.time.owner_time);
 
     // Built on the latest owner record this delegate signed or was given:
     // the tombstones of both, so a page's older state cannot sign a version
@@ -1896,19 +2015,7 @@ pub(crate) fn owner_update(
         delta.owner = owner;
         // C1 fix round 1, S2: a usage entry is signed with the
         // owner version that carries its tombstones, and published with it.
-        for (pass_id, used, expiry) in usage {
-            let bytes = w::usage_bytes(&addr.0, &pass_id, used, expiry, v);
-            delta.usage.insert(
-                pass_id,
-                w::PassUsage {
-                    pass_id,
-                    used,
-                    expiry,
-                    owner_version: v,
-                    sig: ByteArray::new(me.issuer.sign(&bytes).to_bytes()),
-                },
-            );
-        }
+        delta.usage = sign_usage(me, usage, v);
     }
     delta.time = new_time.map(|t| sign_time(me, t));
     let update = (delta != InboxDelta::default()).then(|| ByteBuf::from(w::encode(&delta)));

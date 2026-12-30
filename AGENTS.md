@@ -169,7 +169,10 @@ recovery-key codec. Its encoding is pinned per variant in
   (`InboxRecord.usage_due`), whether or not its message needed a tombstone, and
   the jobs do not wait for the clock to send it. It counts only messages the
   update keeps out of the inbox, and is not signed while the contract's full
-  usage set would cut it.
+  usage set would cut it. The admission decides what is a use, so a message that
+  does not open is one too. A ledger entry that fails to read or write never
+  holds a message in the inbox: its uses wait in `InboxRecord.uncounted`.
+  `RepublishInboxV2` signs the counts again from the ledger.
   `SealV2` picks the admission (held pass, owner, quarantine), clamps
   `sent_time` into the recipient's window, and reports a lapsed pass or a full
   queue; the caller reads the inbox back, since a filtered update is not an
