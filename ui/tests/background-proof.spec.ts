@@ -50,6 +50,8 @@ const FIRST_FIRE_WINDOW_S = 90;
 const NO_RESCAN_UNTIL_S = 900;
 const WAKEUP_WAIT_S = parseInt(process.env.BACKGROUND_WAKEUP_WAIT_S ?? "1070", 10);
 const IN_CI = !!process.env.CI;
+/** The line the delegate logs for each run the node starts. */
+const DELEGATE_RUN = /mail delegate run: woken_by=/;
 
 test.describe.configure({ retries: 0 });
 
@@ -314,10 +316,11 @@ test("the delegate's background jobs on a real node", async ({ browser }, testIn
     await createIdentity(gwPage, names.alice);
     await createIdentity(peerPage, names.bob);
     const bobCard = await cardOf(peerPage, names.bob);
-    // Close the receiver's page before anything is sent, as for `wake` below.
-    // Once the node answers the PUT of the identity's v2 inbox, the page asks
-    // for the jobs again (`owner::publish`), outside its published record: left
-    // open, it could import the three itself, and on a slow machine it did.
+    // Close the receiver's page before anything is sent, as for `wake` below:
+    // left open, its periodic run could import the three itself. This build
+    // leaves out the run a page asks for once an identity's v2 inbox is
+    // published (`owner::publish`), which would subscribe the delegate and let
+    // a notification import them.
     const peerBefore = await jobsRecord(peerPage);
     await peerCtx.close();
     await sendMessages(gwPage, names.alice, names.bob, bobCard, 3);
@@ -364,6 +367,7 @@ test("the delegate's background jobs on a real node", async ({ browser }, testIn
     await createIdentity(peerLater, names.wake);
     const wakeCard = await cardOf(peerLater, names.wake);
     await peerCtx3.close();
+    const runsBefore = new Set(logLines(PEER_LOG_DIR, DELEGATE_RUN));
     await gwSender.reload();
     await brand(gwSender);
     await sendMessages(gwSender, names.alice, names.wake, wakeCard, 1, 4);
@@ -376,6 +380,12 @@ test("the delegate's background jobs on a real node", async ({ browser }, testIn
     const waitMs = Math.max(0, armedAt + WAKEUP_WAIT_S * 1000 - Date.now());
     note("wakeup_wait_ms", waitMs);
     await new Promise((r) => setTimeout(r, waitMs));
+    // What the node ran by itself since that page closed. A Set, because
+    // `freenet.error.*` can repeat lines of the main log.
+    const nodeRuns = [...new Set(logLines(PEER_LOG_DIR, DELEGATE_RUN))]
+      .filter((l) => !runsBefore.has(l))
+      .map((l) => l.slice(l.indexOf("woken_by=")).split(" contract=")[0]);
+    note("peer_runs_while_closed", nodeRuns);
     const peerCtx4 = await browser.newContext();
     const peerOpen4 = await openPage(peerCtx4, PEER_BASE_URL);
     const woke = await jobsRecord(peerOpen4);
@@ -409,6 +419,10 @@ test("the delegate's background jobs on a real node", async ({ browser }, testIn
     expect(first.verified, "and verified their signatures").toBe(3);
     expect(notified.verified, "the notification's import verified too").toBe(4);
     expect(woke.imported, "a page's own run had nothing left to import").toBe(0);
+    expect(
+      nodeRuns.filter((r) => !/ imported=0 /.test(r)),
+      "one run imported the message, and the rescan wake-up started it",
+    ).toEqual([expect.stringMatching(/^woken_by=rescan .*imported=1 /)]);
     // Each identity has a v1 inbox and, since the page makes one for every
     // confirmed identity, a v2 inbox; the delegate counts a scan of each
     // inbox the node holds (`watch.rs`, `inbox_jobs.rs`), and `unknown` 0

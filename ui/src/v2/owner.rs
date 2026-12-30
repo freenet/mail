@@ -442,6 +442,13 @@ async fn ensure_for(addr: Addr, generation: Option<u64>) -> Result<(), String> {
 /// wake-up. A failed `RunJobs` is only logged: the next wake-up does the same.
 async fn publish(addr: Addr, state: Vec<u8>) -> Result<(), String> {
     net::put(&addr, state).await?;
+    // Not in the background proof's build, which no release can be: this run
+    // subscribes the delegate to the new identity's inboxes, and a notification
+    // would then import the mail whose import by a page's run and by the
+    // `rescan` wake-up the proof is there to show.
+    if cfg!(feature = "e2e-probe") {
+        return Ok(());
+    }
     if let Err(e) = ops::run_jobs().await {
         crate::log::error(
             format!("inbox v2: the jobs run after publishing failed: {e}"),

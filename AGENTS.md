@@ -138,10 +138,12 @@ recovery-key codec. Its encoding is pinned per variant in
   `mail delegate run: woken_by=<notification|get-answer|node-started|rescan|
   v1watch|renew|clock> scanned= imported= unknown= remaining=` (`imported`
   counts v2 messages drained too). Nothing depends on it; the inbox v2 e2e
-  reads it. Built with the `e2e-probe` feature (only `cargo make
+  and the background proof read it. Built with the `e2e-probe` feature (only `cargo make
   test-e2e-background` does) it publishes its last run as `data-jobs-run`,
   including how long a call sent while the run was out waited (`probe_ms`) and
-  the titles of the kept copies. `cargo make test-e2e-background` proves the
+  the titles of the kept copies, and it skips the run a page asks for after it
+  publishes a v2 inbox (`owner::publish`), so that no notification imports what
+  a page's run or `rescan` should. `cargo make test-e2e-background` proves the
   node-side paths on real nodes (wake-up, notification, cost); CI workflow
   `e2e-background.yml` runs it on a PR that touches the delegate, the protocol
   or the jobs code, and nightly. It is not a required check.
