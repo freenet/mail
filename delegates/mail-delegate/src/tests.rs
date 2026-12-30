@@ -1726,10 +1726,17 @@ fn the_successor_export_pages_within_the_response_budget() {
         ack(put(
             &mut env,
             draft(me.addr, id),
-            &vec![id; 200 * 1024],
+            // Bytes of 24 and up take two bytes each in the export's encoding.
+            &vec![0xC0 | id; 200 * 1024],
             None,
         ));
     }
+    ack(put(
+        &mut env,
+        draft(me.addr, 5),
+        &vec![0xFF; freenet_mail_protocol::MAX_ITEM_BYTES],
+        None,
+    ));
     let (g, _, _) = prompt(&send(
         &mut env,
         app(PROD),
@@ -1751,12 +1758,17 @@ fn the_successor_export_pages_within_the_response_budget() {
         let Ok(Reply::ExportedSecrets { payload, next, .. }) = r.result else {
             panic!()
         };
-        assert!(payload.len() <= freenet_mail_protocol::MAX_RESPONSE_BYTES);
-        all.extend(
-            freenet_migrate::ExportedSecrets::from_bytes(&payload)
-                .unwrap()
-                .secrets,
+        let page = freenet_migrate::ExportedSecrets::from_bytes(&payload)
+            .unwrap()
+            .secrets;
+        // A value too large for any page still leaves, on a page of its own.
+        assert!(
+            payload.len() <= freenet_mail_protocol::MAX_RESPONSE_BYTES || page.len() == 1,
+            "{} secrets in {} bytes",
+            page.len(),
+            payload.len()
         );
+        all.extend(page);
         match next {
             Some(n) => after = Some(n),
             None => break,
@@ -1766,7 +1778,7 @@ fn the_successor_export_pages_within_the_response_budget() {
         .iter()
         .filter(|(k, _)| String::from_utf8_lossy(k).contains("/it/dr/"))
         .count();
-    assert_eq!(items, 4);
+    assert_eq!(items, 5);
 }
 
 // ── Protocol ────────────────────────────────────────────────────────────────
