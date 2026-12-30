@@ -1125,7 +1125,8 @@ CI scope: this target is heavy (full freenet network + dx build
 This checklist validates the pieces that unit tests and Playwright
 can't cover: real WebSocket framing and a real sealed round trip through
 the v2 inbox contract state. (The v0.2.x way of sending, AFT tokens
-included, is only in `cargo make test-e2e-real-node`.)
+included, is only in `cargo make test-e2e-real-node` and
+`test-e2e-background`.)
 
 1. `cargo make run-node` in one terminal
 2. `cargo make publish-email-test` in another

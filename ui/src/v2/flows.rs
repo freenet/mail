@@ -1067,6 +1067,26 @@ fn accepting_a_carried_over_contact_keeps_them_and_notes_their_label() {
     let kept = contacts::by_addr(&a).unwrap();
     assert_eq!(&*kept.local_alias, "carried-ann");
     assert!(kept.verified);
+    assert_eq!(kept.ml_dsa_vk_bytes, theirs.vk);
+    assert_eq!(kept.ml_kem_ek_bytes, theirs.kem_ek);
     let notes = crate::app::contact_store::v2_notes(&theirs.vk).expect("notes");
     assert_eq!(notes.label.as_deref(), Some("sender"));
+}
+
+/// Their label is compared with the name they are kept under, not with the
+/// one passed in: the queue passes none for a sender who is a contact.
+#[test]
+fn accepting_a_contact_whose_label_is_their_name_warns_of_nothing() {
+    let (a, b) = (identity("v2-cl-a"), identity("v2-cl-b"));
+    net::offline::forget_own(&a);
+    let theirs = block_on(contacts::resolve(a)).unwrap();
+    carried_over("sender", &theirs.vk, &theirs.kem_ek);
+    assert!(block_on(send::send(a, b, &body("hello"))).delivered());
+    drain(b);
+    let m = block_on(owner::read_inbound(b)).unwrap().remove(0);
+    let said = block_on(super::queue::accept(b, &m, "")).unwrap();
+    assert_eq!(
+        said,
+        "Accepted sender: their mail now goes straight to your inbox."
+    );
 }

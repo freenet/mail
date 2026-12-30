@@ -290,6 +290,13 @@ pub(crate) async fn add(identity: Addr, input: &str, petname: &str) -> Result<Ad
             Err(e) => return Err(format!("the invite could not be kept: {e}")),
         }
     }
+    // A contact already in the address book (the address is the key, however
+    // it was added) is kept as it is, under the name it has.
+    let existing = address_book::contact_by_vk(&resolved.vk);
+    let petname = existing
+        .as_ref()
+        .map(|c| c.local_alias.to_string())
+        .or(petname);
     let (name, warnings) =
         address::name_for(&addr.0, petname.as_deref(), label.as_deref(), &petnames());
     let invite = matches!(recipient, Recipient::Invite(_));
@@ -310,12 +317,6 @@ pub(crate) async fn add(identity: Addr, input: &str, petname: &str) -> Result<Ad
     if matches!(recipient, Recipient::Invite(_)) && !notes.invited.contains(&identity.0) {
         notes.invited.push(identity.0);
     }
-    // A contact already in the address book (the address is the key, however
-    // it was added) is kept as it is, under the name it has.
-    let existing = address_book::contact_by_vk(&resolved.vk);
-    let name = existing
-        .as_ref()
-        .map_or(name, |c| c.local_alias.to_string());
     let contact = match existing.clone() {
         Some(existing) => existing,
         None => Contact {
