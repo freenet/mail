@@ -5,6 +5,7 @@ import {
   addContact,
   addressOf,
   app,
+  attachEvidence,
   BASE_URL,
   clickSend,
   closeSettings,
@@ -17,6 +18,7 @@ import {
   PEER,
   PEER_URL,
   pump,
+  recordEvidence,
   send,
   settings,
   tid,
@@ -132,6 +134,10 @@ function drainedBy(runs: string[]): string | null {
   }
   return null;
 }
+
+// No retry, so no trace: keep what the pages showed and logged on a failure.
+test.beforeEach(({ browser, context }) => recordEvidence(browser, context));
+test.afterEach(({ browser }, testInfo) => attachEvidence(browser, testInfo));
 
 test("inbox v2 between two nodes", async ({ browser }) => {
   test.skip(!CONTRACT_ID, "needs `cargo make test-e2e-inbox-v2`");
