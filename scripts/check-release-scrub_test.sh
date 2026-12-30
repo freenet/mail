@@ -73,6 +73,18 @@ else
     fail "the test-master marker is not chosen by the feature and logged under it"
 fi
 
+V1_SEND=$(sed -n 's/^V1_SEND_MARKER="\(.*\)"$/\1/p' "$CHECK")
+# The same for the build that sends the v0.2.x way.
+if [ -n "$V1_SEND" ] \
+    && [ "$(grep -r -F -c -- "\"$V1_SEND\"" "$ROOT/ui/src" | awk -F: '{ n += $2 } END { print n }')" -eq 1 ] \
+    && grep -A1 -F 'if cfg!(feature = "v1-transition") {' "$ROOT/ui/src/v2/mod.rs" | grep -q -F "\"$V1_SEND\"" \
+    && grep -q -F 'pub(crate) const V1_SEND: bool = cfg!(all(feature = "v1-transition", feature = "use-node"));' "$ROOT/ui/src/v2/mod.rs" \
+    && grep -B1 -F 'log::info(v2::V1_SEND_MARKER);' "$ROOT/ui/src/lib.rs" | grep -q -F '#[cfg(feature = "v1-transition")]'; then
+    pass "the v0.2.x send marker is chosen by the feature and logged under it"
+else
+    fail "the v0.2.x send marker is not chosen by the feature and logged under it"
+fi
+
 mkdir -p "$TMP/with/wasm" "$TMP/without/wasm" "$TMP/none"
 printf 'bytes %s bytes' "$MARKER" > "$TMP/with/wasm/app_bg.wasm"
 printf 'bytes only' > "$TMP/without/wasm/app_bg.wasm"
@@ -101,6 +113,11 @@ check "a test publish refuses a build with the test Ghost Key master" 1 --absent
 FREENET_TEST_GHOST_ISO=1 check "the inbox v2 proof's test publish takes the test Ghost Key master" 0 --absent --dir "$TMP/ghost"
 FREENET_TEST_GHOST_ISO=1 check "a production build refuses the test Ghost Key master whatever the variable says" 1 --dir "$TMP/ghost-scrub"
 FREENET_TEST_GHOST_ISO=1 check "the test-master variable does not let the probe through" 1 --absent --dir "$TMP/probe"
+mkdir -p "$TMP/v1-send/wasm" "$TMP/v1-send-scrub/wasm"
+printf 'bytes %s bytes' "$V1_SEND" > "$TMP/v1-send/wasm/app_bg.wasm"
+printf 'bytes %s %s bytes' "$MARKER" "$V1_SEND" > "$TMP/v1-send-scrub/wasm/app_bg.wasm"
+check "a production build that sends the v0.2.x way is refused" 1 --dir "$TMP/v1-send-scrub"
+check "a test publish takes a build that sends the v0.2.x way" 0 --absent --dir "$TMP/v1-send"
 check "a test publish refuses a build with the marker" 1 --absent --dir "$TMP/with"
 check "a test publish takes a build without it" 0 --absent --dir "$TMP/without"
 check "a test publish refuses a directory with no WASM" 1 --absent --dir "$TMP/none"
@@ -141,7 +158,7 @@ else
     fail "test-e2e-background does not check that its probe build is recognised"
 fi
 if [ "$(grep -r -l 'FREENET_E2E_PROBE_ISO=1' "$ROOT/Makefile.toml" "$ROOT/.github" "$ROOT/scripts/release.sh" 2>/dev/null | wc -l)" -eq 1 ] \
-    && task test-e2e-background | grep -q '^FREENET_E2E_PROBE_ISO=1 FREENET_UI_FEATURES=e2e-probe exec cargo make test-e2e-background-run$'; then
+    && task test-e2e-background | grep -q '^FREENET_E2E_PROBE_ISO=1 FREENET_UI_FEATURES=e2e-probe,v1-transition exec cargo make test-e2e-background-run$'; then
     pass "only the background proof's build allows the probe"
 else
     fail "something besides the background proof's build allows the probe"
@@ -163,12 +180,18 @@ if task publish-email-test | grep -q -- '-u FREENET_TEST_GHOST_ISO '; then
 else
     fail "publish-email-test honours the test-master opt-in, which is for the harness's nodes"
 fi
-real_node="$(task test-e2e-real-node)"
+real_node="$(task test-e2e-real-node-run)"
 if printf '%s\n' "$real_node" | grep -q 'check-release-scrub.sh' \
     && printf '%s\n' "$real_node" | grep -q '^ *\*"has scrub off"\*) ;;$'; then
     pass "test-e2e-real-node checks that the default build is refused"
 else
     fail "test-e2e-real-node does not check that the default build is refused"
+fi
+if printf '%s\n' "$real_node" | grep -q '^ *\*"the v0.2.x way"\*) ;;$' \
+    && task test-e2e-real-node | grep -q '^FREENET_UI_FEATURES=v1-transition exec cargo make test-e2e-real-node-run$'; then
+    pass "test-e2e-real-node checks that a build that sends the v0.2.x way is recognised"
+else
+    fail "test-e2e-real-node does not check that a build that sends the v0.2.x way is recognised"
 fi
 if task sign-webapp-test | grep -q 'check-release-scrub.sh" --absent' \
     && task publish-email-test | grep -q 'check-release-scrub.sh" --absent'; then

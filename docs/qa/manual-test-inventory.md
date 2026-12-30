@@ -25,11 +25,14 @@ manual gap by adding a test, flip status to `auto` and link the test.
   `cargo make test-ui-playwright`.
 - **iso** — `ui/tests/live-node.spec.ts`. Real `use-node` build against
   isolated 2-node net (`scripts/run-isolated-nodes.sh`). Run via `cargo
-  make test-e2e-real-node`. Cross-node send tests gated on
+  make test-e2e-real-node`, which builds the UI with `v1-transition`: its
+  sends go the v0.2.x way. Cross-node send tests gated on
   `FREENET_LIVE_E2E_SEND=1`.
 - **inbox v2, offline** — `ui/tests/inbox-v2.spec.ts`: address and label
   parsing and warnings, the Ghost Key badge and its tier coming and going
-  with the recipient's policy and the pass held, first contact through the
+  with the recipient's policy and the pass held, writing by name (an own
+  identity, and a contact from v0.2.x who has no new inbox yet), first
+  contact through the
   new-contacts queue and the reply by pass, an invite, the "active on
   another node" warning (`?v2-foreign-fixture`), archiving and deleting a
   drained message, a clean console. Runs with the offline suite. Both
@@ -180,7 +183,7 @@ standalone). All rows below are `auto`.
 | Behavior | Status | Test / recipe |
 |---|---|---|
 | Compose sheet renders + dismiss on Send | auto | offline: `compose sheet renders and log out returns to identity list`, `clicking Send dismisses the compose sheet` |
-| **#290 (OPEN bug, red-guarded):** "Sent" success toast auto-dismisses after its TTL | auto (red-guard) | offline (`email-app.spec.ts`): `the success toast disappears on its own after its TTL` — wrapped in `test.fail()`. Send handler runs `navigate_away` before `push_toast("Sent")`; the TTL timer uses `spawn()` (component-scoped, cf. memory `dioxus_spawn_vs_spawn_forever`) so unmounting the compose sheet cancels it and the toast sticks. Flips to a hard failure once the timer survives navigation. |
+| Success toast after a send auto-dismisses after its TTL (#290) | auto | offline (`email-app.spec.ts`): `the success toast disappears on its own after its TTL` |
 | Sending-as fingerprint label | auto | offline: `compose sheet shows 'Sending as: <fingerprint>' label` |
 | Recipient fingerprint badge resolves | auto | offline: `import contact card → appears in contacts section → compose accepts alias` (badge asserted); iso: `composeAndSend` helper waits on `compose-recipient-fingerprint` every send |
 | Cross-node send delivers | auto | iso: `alice → bob across nodes: send + receive end-to-end (#81)` |
@@ -250,7 +253,7 @@ add/remove protocol.
 | Advanced: custom relay URL takes effect on reload | manual | Set custom_relay + URL, reload, WS connects to that URL |
 | Settings round-trip across reload | manual | Set value, reload, value persists |
 | AFT tier picker dispatches ModifySettings (#85) | auto | iso: `recipient tier change before first send; sender mints at new tier (#221, #180 AFT_CAP_RAISED row)` (re-enabled in #223). |
-| AFT "Your tokens" usage panel (#271) | manual | Settings → Anti-Flood (AFT). With no AFT activity expect "No AFT activity yet for this identity." After a successful send, reopen Settings → expect Total > 0 + per-tier slot-in-use cards. Expand "How AFT rationing works" disclosure → expect three-paragraph explainer. Read from `RECORDS` thread-local at render time; refreshes on next Settings open. |
+| AFT "Your tokens" usage panel (#271) | manual | Needs a build with `FREENET_UI_FEATURES=v1-transition`: only the v0.2.x way of sending uses tokens. Settings → Anti-Flood (AFT). With no AFT activity expect "No AFT activity yet for this identity." After a successful send, reopen Settings → expect Total > 0 + per-tier slot-in-use cards. Expand "How AFT rationing works" disclosure → expect three-paragraph explainer. Read from `RECORDS` thread-local at render time; refreshes on next Settings open. |
 | Sender resolves recipient tier from live `InboxSettings` (#221) | auto (unit + iso) | `ui/src/contact_tier_cache.rs` record/lookup/overwrite + iso cross-peer round-trip. |
 | Inbox contract merge propagates settings; tier-policy uses `>=` (#223) | auto (host) | `contracts/inbox/tests/integration.rs` — 5 new tests covering merge LWW, stronger-tier acceptance, ModifySettings advances last_update, pre-existing higher-tier messages survive tier downgrade. |
 | Inbox signature binds settings + last_update (#253) | auto (host) | `contracts/inbox/tests/integration.rs` — `update_state_arm_rejects_tampered_settings_in_state`, `update_state_arm_rejects_bumped_last_update_in_state` (the spam-gate-bypass attack: peer rebroadcasts legit ek+sig with attacker settings/bumped LWW → must reject), `modify_settings_pins_last_update_and_restate_verifies` (owner-signed delta pins last_update, result re-verifies), `modify_settings_rejects_forged_signature` / `_rejects_ek_mismatch`, plus flipped `validate_rejects_tampered_last_update`. Signed payload widened to `STATE_UPDATE \|\| owner_ek_bytes \|\| serde_json(settings) \|\| last_update_micros_be`; rotates inbox wasm hash → #213 migration (prior hash appended to `LEGACY_INBOX_CODE_HASHES`). |
@@ -261,7 +264,7 @@ add/remove protocol.
 | Legacy delegate scrub: after a backup the v0.2.x delegates are cleared and the mail delegate still holds the data | auto (rust) + auto (iso) | `cargo test -p freenet-email-ui --lib migration::tests::scrub` (one test per check, resume and order). Real node: the same `cargo make test-e2e-legacy-migration`, whose last step is `v1-node-seed --expect-cleared`. |
 | AFT verified-sender bypass toggle dispatches ModifySettings (#157) | auto | iso: `verified-skip toggle dispatches ModifySettings + flips state (#157)` |
 | AFT settings copy distinguishes sender vs recipient scope (#266) | manual | Open Settings → Anti-Flood (AFT). Verify lede paragraph mentions sender-vs-recipient split. "Your inbox policy: let verified senders skip tokens" Card states recipient-side scope. (There is no client-side auto-confirm of the node's permission prompt: the node asks the user.) |
-| AFT bypass not-applied diagnostic surfaces gate reason (#266) | manual | With recipient-side `allow_verified_skip_token` OFF (or sender VK not in `verified_senders`, or cache miss), send a message and grep node/UI logs for `send.start_sending: AFT bypass NOT applied … (#266)` line. Expect one of three reason strings matching the failing gate (cache miss / flag off / VK not in set). |
+| AFT bypass not-applied diagnostic surfaces gate reason (#266) | manual | Needs a build with `FREENET_UI_FEATURES=v1-transition`: only the v0.2.x way of sending uses tokens. With recipient-side `allow_verified_skip_token` OFF (or sender VK not in `verified_senders`, or cache miss), send a message and grep node/UI logs for `send.start_sending: AFT bypass NOT applied … (#266)` line. Expect one of three reason strings matching the failing gate (cache miss / flag off / VK not in set). |
 | WIP: read receipts toggle (gated) | blocked | Issue #69 — feature not implemented |
 | WIP: pad_length toggle (gated) | blocked | No implementation; gated until designed |
 | WIP: display_name field (gated) | blocked | No consumer of the field; gated until wired into Sent/Inbox surfaces |

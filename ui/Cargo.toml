@@ -121,6 +121,12 @@ e2e-probe = []
 # `scripts/check-release-scrub.sh` refuses one that has it. Offline builds
 # have it; `cargo make test-e2e-inbox-v2` turns it on for its nodes.
 test-ghost-master = []
+# Compose sends the v0.2.x way to anyone not added by a new address
+# (`v2::V1_SEND`). For the real-node tests that need v0.2.x mail on the network
+# (`cargo make test-e2e-real-node` and `test-e2e-background`). Never in a build
+# that ships: its delegate refuses that path, and
+# `scripts/check-release-scrub.sh` refuses the build.
+v1-transition = []
 
 [dev-dependencies]
 # The walk's tests run against the real delegate's handlers in every feature

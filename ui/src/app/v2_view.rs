@@ -1,4 +1,4 @@
-//! Inbox v2 on screen: your address and invites, v2 contacts with their
+//! Inbox v2 on screen: your address and invites, contacts with their
 //! passes, the compose note for a v2 recipient, and the warning that an
 //! identity is active on another node.
 
@@ -15,6 +15,10 @@ fn day(secs: u64) -> String {
     chrono::DateTime::from_timestamp(secs as i64, 0)
         .map(|t| t.format("%Y-%m-%d").to_string())
         .unwrap_or_default()
+}
+
+fn now_secs() -> u64 {
+    chrono::Utc::now().timestamp().max(0) as u64
 }
 
 fn own_label(alias: &str) -> Option<String> {
@@ -47,7 +51,7 @@ pub(crate) fn ForeignNodeWarning(addr: Addr) -> Element {
     }
 }
 
-/// Settings: your v2 address, invites, and v2 contacts.
+/// Settings: your v2 address, invites, and contacts.
 #[component]
 pub(crate) fn ScrAddress() -> Element {
     let user = use_context::<Signal<User>>();
@@ -300,7 +304,7 @@ pub(crate) fn ScrAddress() -> Element {
                     None => rsx! { div { style: "padding: 12px 16px;", "Loading\u{2026}" } },
                     Some(Err(e)) => rsx! { div { class: "err", role: "alert", style: "padding: 12px 16px;", "{e}" } },
                     Some(Ok(rows)) if rows.is_empty() => rsx! {
-                        div { style: "padding: 12px 16px; color: var(--ink3);", "No contacts with a new address yet." }
+                        div { style: "padding: 12px 16px; color: var(--ink3);", "No contacts yet." }
                     },
                     Some(Ok(rows)) => rsx! {
                         for row in rows.iter().cloned() {
@@ -566,6 +570,11 @@ fn ContactRow(me: Addr, row: contacts::Row) -> Element {
         Issued::NotYet => (
             "They have no pass from you yet; your first message gives them one.".to_string(),
             "none",
+        ),
+        // The delegate keeps a lapsed pass until it can send its replacement.
+        Issued::Live { expiry, .. } if *expiry <= now_secs() => (
+            format!("Their pass to you lapsed on {}. They get a new one with your next message, if not before.", day(*expiry)),
+            "lapsed",
         ),
         Issued::Live { expiry, .. } => (
             format!("Their pass to you is live until {}, renewed while you are in touch.", day(*expiry)),
@@ -845,15 +854,12 @@ pub(crate) fn RecipientNote(
     let Some(to_addr) = contacts::recipient_addr(&to) else {
         return rsx! {};
     };
-    let label = address::parse_recipient(&to)
-        .ok()
-        .and_then(|r| r.label().map(str::to_string));
     let resolved = use_resource(use_reactive!(|(to_addr,)| async move {
         contacts::resolve(to_addr).await
     }));
     let _ = contacts::GEN.read();
     let held = contacts::held(from, to_addr);
-    let (name, warnings) = contacts::sender_name(&to_addr, label.as_deref());
+    let (name, warnings) = contacts::recipient_name(&to, &to_addr);
     let body = match &*resolved.read() {
         None => rsx! { span { role: "status", "Looking up {name}\u{2026}" } },
         Some(Err(e)) => rsx! { span { class: "err", role: "alert", "{e}" } },

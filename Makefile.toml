@@ -994,6 +994,10 @@ else
 fi
 echo "Using dev-server port $PORT"
 
+# dx serves the page of an earlier build while it compiles this one, which
+# would pass the readiness check below: remove it, so only this build's page can.
+rm -f "${CARGO_TARGET_DIR:-$ROOT/target}/dx/app/debug/web/public/index.html"
+
 # Start the dev server in its own process group, so the run can stop all of
 # it: dx starts children, and killing only the shell that launched it left
 # `dx serve` running, with its cwd in this worktree, after the run ended.
@@ -1014,7 +1018,11 @@ trap stop_dx EXIT
 # Poll for readiness.
 echo "Waiting for dev server on port $PORT..."
 SERVER_READY=false
-for i in $(seq 1 90); do
+for i in $(seq 1 400); do
+    if ! kill -0 "$DX_PID" 2>/dev/null; then
+        echo "ERROR: dx serve stopped before it served the app" >&2
+        exit 1
+    fi
     # Match on the wasm bundle script tag — the dx 0.7 served HTML no
     # longer contains a literal `freenet-email-app` string the way the
     # earlier dx version did.
@@ -1027,7 +1035,7 @@ for i in $(seq 1 90); do
     sleep 3
 done
 if [ "$SERVER_READY" != "true" ]; then
-    echo "ERROR: Dev server failed to start within 270s"
+    echo "ERROR: Dev server failed to start within 20 minutes"
     exit 1
 fi
 
@@ -1067,6 +1075,16 @@ script = '''
 
 [tasks.test-e2e-real-node]
 description = "Real-node E2E: wipe iso nodes → publish → run live-node spec → tear down (set FREENET_E2E_KEEP=1 to leave nodes up)"
+script_runner = "bash"
+# The build sends the v0.2.x way (`v1-transition`), whose tokens, tiers and
+# inboxes the spec covers; build-ui reads FREENET_UI_FEATURES.
+script = '''
+set -euo pipefail
+FREENET_UI_FEATURES=v1-transition exec cargo make test-e2e-real-node-run
+'''
+
+[tasks.test-e2e-real-node-run]
+description = "The steps of test-e2e-real-node. Run that task: this one builds without the v0.2.x send path"
 dependencies = ["build", "derive-test-contract-id"]
 script_runner = "bash"
 script = '''
@@ -1103,12 +1121,20 @@ bash "$ROOT/scripts/run-isolated-nodes.sh" up
 
 # Publish to the iso gateway (port-overridden fdev).
 FREENET_ISO_GW_PORT="$GW_PORT" cargo make publish-email-iso
-# This is the default build, scrub off: the release check must refuse it.
+# This build has scrub off and sends the v0.2.x way: the release check must
+# refuse it for both.
 refused="$(bash "$ROOT/scripts/check-release-scrub.sh" 2>&1 || true)"
 case "$refused" in
     *"has scrub off"*) ;;
     *)
         echo "error: the release scrub check did not refuse the build for having scrub off: $refused" >&2
+        exit 1
+        ;;
+esac
+case "$refused" in
+    *"the v0.2.x way"*) ;;
+    *)
+        echo "error: the release check did not find the v0.2.x send path in the build that has it: $refused" >&2
         exit 1
         ;;
 esac
@@ -1198,10 +1224,12 @@ cd "$ROOT/ui/tests" && \
 [tasks.test-e2e-background]
 description = "Real-node proof of the delegate's background jobs: wake-up, import with the tab closed, cost, page stall (about 20 minutes: it waits for the rescan wake-up)"
 script_runner = "bash"
-# The build carries the test instrumentation (`e2e-probe`); build-ui reads this.
+# The build carries the test instrumentation (`e2e-probe`) and sends the v0.2.x
+# way (`v1-transition`), since the proof counts imports from v1 inboxes;
+# build-ui reads this.
 script = '''
 set -euo pipefail
-FREENET_E2E_PROBE_ISO=1 FREENET_UI_FEATURES=e2e-probe exec cargo make test-e2e-background-run
+FREENET_E2E_PROBE_ISO=1 FREENET_UI_FEATURES=e2e-probe,v1-transition exec cargo make test-e2e-background-run
 '''
 
 [tasks.test-e2e-background-run]

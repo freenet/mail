@@ -314,17 +314,21 @@ test("the delegate's background jobs on a real node", async ({ browser }, testIn
     await createIdentity(gwPage, names.alice);
     await createIdentity(peerPage, names.bob);
     const bobCard = await cardOf(peerPage, names.bob);
+    // Close the receiver's page before anything is sent, as for `wake` below.
+    // Once the node answers the PUT of the identity's v2 inbox, the page asks
+    // for the jobs again (`owner::publish`), outside its published record: left
+    // open, it could import the three itself, and on a slow machine it did.
+    const peerBefore = await jobsRecord(peerPage);
+    await peerCtx.close();
     await sendMessages(gwPage, names.alice, names.bob, bobCard, 3);
     // What the pages published while they were open: their first run found no
     // identity, so nothing was subscribed.
     const gwBefore = await jobsRecord(gwPage);
     note("gw_open_page_run", gwBefore);
     expect(gwBefore.runs, "no page run happened after the identity existed").toBe(1);
-    const peerBefore = await jobsRecord(peerPage);
     note("peer_open_page_run", peerBefore);
     expect(peerBefore.runs, "no page run happened after the identity existed").toBe(1);
     await gwCtx.close();
-    await peerCtx.close();
 
     // 3. Cost: a page opened before any wake-up imports the three, and
     // subscribes the delegate to the inboxes the node holds.
