@@ -26,10 +26,6 @@ use ml_dsa::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-/// The fixed 8-byte salt the inbox contract signs at construction time.
-/// Must match the `STATE_UPDATE` constant in `contracts/inbox/src/lib.rs`.
-const STATE_UPDATE: &[u8; 8] = &[168, 7, 13, 64, 168, 123, 142, 215];
-
 /// Generate a fresh ML-DSA-65 keypair for use as an inbox owner. Keygen is
 /// <10ms for ML-DSA-65, so tests can afford to generate one per test without
 /// the wall-time pain RSA-4096 used to impose.
