@@ -236,7 +236,12 @@ pub(crate) fn app() -> Element {
                     #[allow(clippy::collapsible_match)]
                     match action {
                         NodeAction::CreateContact { contact } => {
-                            if address_book::insert_contact(contact).is_ok() {
+                            if let Err(e) = address_book::insert_contact(contact) {
+                                crate::toast::push_toast_detached(
+                                    format!("The contact wasn't saved: {e}."),
+                                    crate::toast::ToastLevel::Error,
+                                );
+                            } else {
                                 login_ctl.write().updated = true;
                                 // Bump generation so MessageList / OpenMessage
                                 // re-render and reflect the new contact (#134).

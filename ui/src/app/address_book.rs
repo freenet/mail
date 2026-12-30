@@ -265,7 +265,8 @@ thread_local! {
     static RELABELLED: RefCell<HashMap<String, Rc<str>>> = RefCell::new(HashMap::new());
 
     /// The signing keys of contacts removed on this page. A load can read a
-    /// contact before its removal is stored, and must not bring it back.
+    /// contact before its removal is stored, and must not bring it back. Also
+    /// those a load refused ([`note_refused`]), so that the user is told once.
     static REMOVED: RefCell<std::collections::HashSet<Vec<u8>>> =
         RefCell::new(std::collections::HashSet::new());
 }
@@ -273,6 +274,14 @@ thread_local! {
 /// Record that the contact now shown as `label` lost the alias `original`.
 pub(crate) fn note_relabelled(label: &str, original: &str) {
     RELABELLED.with(|r| r.borrow_mut().insert(label.to_string(), original.into()));
+}
+
+/// The name the user gave the contact now shown as `label`: what is stored,
+/// so that a clash label lasts only as long as the clash.
+pub(crate) fn given_name(label: &str) -> Rc<str> {
+    RELABELLED
+        .with(|r| r.borrow().get(label).cloned())
+        .unwrap_or_else(|| label.into())
 }
 
 /// Whether `label` is a clash label given to a contact (see
@@ -294,9 +303,9 @@ pub fn relabelled_from(alias: &str) -> Vec<String> {
     labels
 }
 
-/// Whether typing `alias` is ambiguous: it resolves to a recipient, but a
-/// contact that used to answer to it was moved to a clash label, so what
-/// the user means by it is not certain.
+/// Whether typing `alias` is ambiguous: a contact that used to answer to it
+/// was moved to a clash label, so what the user means by it is not certain,
+/// even if an entry has that name now.
 pub fn is_ambiguous_name(alias: &str) -> bool {
     !relabelled_from(alias).is_empty()
 }
@@ -452,7 +461,7 @@ pub fn resolve_for_send(
                 _ => refuse_conflicting(recorded),
             }
         }
-        None if ambiguous => Err(format!(
+        None if ambiguous || (named.is_none() && is_ambiguous_name(typed)) => Err(format!(
             "\"{typed}\" is ambiguous: a contact that used that name is now shown as {}. Retype or pick the recipient you mean.",
             relabelled_from(typed).join(", ")
         )),
@@ -495,14 +504,13 @@ fn bump_address_book_gen() {
 /// card may name another encryption key.
 pub fn register_identity(identity: &Identity) {
     let vk = identity.ml_dsa_vk_bytes();
-    let own_cards: Vec<Contact> = all_contacts()
-        .into_iter()
-        .filter(|c| c.ml_dsa_vk_bytes == vk)
-        .collect();
-    for card in &own_cards {
+    let mut own_cards = false;
+    // Looked up afresh each time: removing one can give another its name back.
+    while let Some(card) = contact_by_vk(&vk) {
         remove_contact(&card.local_alias);
+        own_cards = true;
     }
-    if !own_cards.is_empty() {
+    if own_cards {
         crate::toast::push_toast_detached(
             format!(
                 "A contact carries the key of your identity \"{}\", so it isn't shown in Contacts.",
@@ -563,6 +571,13 @@ pub(crate) fn shows(contact: &Contact) -> bool {
     })
 }
 
+/// A load refused the contact with signing key `vk` and said so: later loads
+/// on this page pass it over, as they do a removed one.
+#[cfg(any(test, feature = "use-node", feature = "example-data"))]
+pub(crate) fn note_refused(vk: &[u8]) {
+    REMOVED.with(|r| r.borrow_mut().insert(vk.to_vec()));
+}
+
 /// Whether the contact with signing key `vk` was removed on this page.
 pub(crate) fn was_removed(vk: &[u8]) -> bool {
     REMOVED.with(|r| r.borrow().contains(vk))
@@ -595,9 +610,13 @@ fn relabel_contact(ab: &mut HashMap<String, Entry>, alias: &str) -> bool {
         return false;
     };
     let mut c = c.clone();
+    // `alias` may itself be a clash label, which an identity now takes.
+    let given = given_name(alias);
+    RELABELLED.with(|r| r.borrow_mut().remove(alias));
+    c.local_alias = given.clone();
     // Never onto an entry that already holds the clash label.
     c.local_alias = free_label(ab, super::contact_store::clash_label(&c));
-    note_relabelled(&c.local_alias, alias);
+    note_relabelled(&c.local_alias, &given);
     ab.remove(alias);
     ab.insert(c.local_alias.to_string(), Entry::Contact(c));
     true
@@ -837,13 +856,19 @@ fn entry_to_recipient(entry: &Entry) -> Recipient {
 /// `suggested_alias` equals `alias`. The fallback lets a user who
 /// relabelled a contact on import still address them by the name the
 /// sender shared. Exact local-alias matches always win, so relabelling
-/// is never shadowed by someone else's suggested alias.
+/// is never shadowed by someone else's suggested alias. A name that contacts
+/// lost because they shared it ([`is_ambiguous_name`]) has no fallback.
 pub fn lookup(alias: &str) -> Option<Recipient> {
     ADDRESS_BOOK.with(|ab| {
         let ab = ab.borrow();
         // Exact local-alias / own-identity-alias match wins.
         if let Some(entry) = ab.get(alias) {
             return Some(entry_to_recipient(entry));
+        }
+        // A name taken from contacts that shared it stands for nobody, so it
+        // is not a contact's that merely suggests it.
+        if is_ambiguous_name(alias) {
+            return None;
         }
         // Fallback: the one contact whose sender-advertised suggested_alias
         // matches. Only contacts carry a suggested_alias, so this never
@@ -1085,6 +1110,18 @@ pub fn contact_by_vk(vk_bytes: &[u8]) -> Option<Contact> {
             _ => None,
         })
     })
+}
+
+/// The contact the user has just verified in a dialog opened on `opened`, as
+/// it is now, marked verified. It is found by its keys, which are what the
+/// user compared: its name may have changed to a clash label since. `None`
+/// when it is no longer in the address book.
+pub(crate) fn mark_verified(opened: &Contact) -> Option<Contact> {
+    let mut contact = all_contacts().into_iter().find(|c| {
+        c.ml_dsa_vk_bytes == opened.ml_dsa_vk_bytes && c.ml_kem_ek_bytes == opened.ml_kem_ek_bytes
+    })?;
+    contact.verified = true;
+    Some(contact)
 }
 
 /// Test-only: clear the address book and bump the generation so the
@@ -1782,6 +1819,83 @@ mod tests {
         assert_eq!(entry_is_own("own-me"), Some(true));
         assert!(all_contacts().is_empty());
         assert!(!is_ambiguous_name("own-me"));
+
+        // Two such cards that shared a name both go: taking the first out
+        // gives the second the name back.
+        reset_address_book();
+        let other = Contact {
+            ml_kem_ek_bytes: vec![43; 1184],
+            ..card("own-card")
+        };
+        let (cards, _) =
+            crate::app::contact_store::disambiguate(vec![card("own-card"), other], |_| false);
+        for c in cards {
+            load_contact(c).unwrap();
+        }
+        assert_eq!(all_contacts().len(), 2);
+        register_identity(&me);
+        assert!(all_contacts().is_empty());
+        reset_address_book();
+    }
+
+    /// A contact given its clash label while its Verify dialog is open is still
+    /// the one the user verified; one deleted meanwhile is not brought back.
+    #[test]
+    fn verifying_finds_the_contact_by_its_keys() {
+        reset_address_book();
+        let opened = make_contact("mv-bob", 5, 6);
+        insert_contact(opened.clone()).unwrap();
+        register_identity(&own_identity("mv-bob"));
+        let label = crate::app::contact_store::clash_label(&opened);
+
+        let verified = mark_verified(&opened).expect("it is still a contact");
+        assert_eq!(verified.local_alias, label);
+        insert_contact(verified).expect("the address book takes it");
+        assert!(contact_by_vk(&opened.ml_dsa_vk_bytes).unwrap().verified);
+
+        // Another encryption key has other words: not what was verified.
+        let other_card = make_contact("mv-bob", 5, 7);
+        assert!(mark_verified(&other_card).is_none());
+
+        remove_contact(&label);
+        assert!(mark_verified(&opened).is_none());
+        reset_address_book();
+    }
+
+    /// An identity can be given the very name of a contact's clash label. The
+    /// contact moves to another label and keeps the name the user gave it.
+    #[test]
+    fn a_contact_moved_off_its_label_keeps_its_given_name() {
+        reset_address_book();
+        let bob = make_contact("bob", 5, 6);
+        insert_contact(bob.clone()).unwrap();
+        register_identity(&own_identity("bob"));
+        let label = crate::app::contact_store::clash_label(&bob);
+        register_identity(&own_identity(&label));
+        assert_eq!(entry_is_own(&label), Some(true));
+        let shown = contact_by_vk(&bob.ml_dsa_vk_bytes).unwrap().local_alias;
+        assert_ne!(shown, label);
+        assert_eq!(&*given_name(&shown), "bob");
+        assert_eq!(relabelled_from("bob"), [shown.to_string()]);
+        assert!(!is_ambiguous_name(&label), "it is the identity's name now");
+        reset_address_book();
+    }
+
+    /// A name that contacts share is refused as ambiguous, naming them; it is
+    /// not said to be missing from the address book.
+    #[test]
+    fn a_shared_name_is_refused_as_ambiguous() {
+        reset_address_book();
+        let two = vec![make_contact("bob", 1, 2), make_contact("bob", 3, 4)];
+        let (two, _) = crate::app::contact_store::disambiguate(two, |_| false);
+        for c in &two {
+            load_contact(c.clone()).unwrap();
+        }
+        let refusal = resolve_for_send("bob", None, false).unwrap_err();
+        assert!(refusal.contains("ambiguous"), "{refusal}");
+        for c in &two {
+            assert!(refusal.contains(&*c.local_alias), "{refusal}");
+        }
         reset_address_book();
     }
 
@@ -1800,6 +1914,11 @@ mod tests {
         assert!(
             lookup("bob").is_none(),
             "a relabelled contact does not get its bare alias back"
+        );
+        insert_contact(make_contact_suggested("bob-work", Some("bob"), 3, 4)).unwrap();
+        assert!(
+            lookup("bob").is_none(),
+            "nor does another contact that suggests the name take it"
         );
 
         // A contact the user deliberately named with a `~` is not a clash

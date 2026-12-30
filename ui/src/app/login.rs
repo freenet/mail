@@ -3182,9 +3182,20 @@ fn VerifyContactModal() -> Element {
                                 "data-testid": testid::FM_VERIFY_CONTACT_SUBMIT,
                                 disabled: !*confirmed.read(),
                                 onclick: move |_| {
-                                    let mut updated = submit_contact.clone();
-                                    updated.verified = true;
-                                    actions.send(NodeAction::CreateContact { contact: updated });
+                                    match crate::app::address_book::mark_verified(&submit_contact) {
+                                        Some(contact) => {
+                                            actions.send(NodeAction::CreateContact { contact });
+                                        }
+                                        None => {
+                                            crate::toast::push_toast_detached(
+                                                format!(
+                                                    "{} is no longer in your contacts, so it wasn't marked verified.",
+                                                    submit_contact.local_alias
+                                                ),
+                                                crate::toast::ToastLevel::Error,
+                                            );
+                                        }
+                                    }
                                     verify_pending.write().0 = None;
                                     confirmed.set(false);
                                 },

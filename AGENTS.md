@@ -842,8 +842,8 @@ contact's `inbox_wasm_hash` (fallback to `INBOX_CODE_HASH`) — using
 `inbox_key_for` (sender's hash) silently breaks contact recognition
 for cross-version contacts. Currently:
 `ui/src/app/address_book.rs::is_contact_inbox_key`,
-`::lookup_by_bs58`, and the rehydrate + CreateContact prime GETs in
-`ui/src/api.rs` (~1442 and ~2540). `inbox_key_for` is still correct
+`::lookup_by_bs58`, and the prime GETs in `ui/src/api.rs`
+(`prime_contact_inbox` and the `NodeAction::CreateContact` handler). `inbox_key_for` is still correct
 for OWN-identity derivations (own inbox is at the sender's embedded
 hash by construction).
 
