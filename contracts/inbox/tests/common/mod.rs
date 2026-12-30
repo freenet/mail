@@ -205,8 +205,7 @@ pub fn make_inbox_state(
 }
 
 /// Variant that lets a caller stamp a non-empty `owner_ek_bytes` into the
-/// state. The signature is computed over `STATE_UPDATE || owner_ek_bytes`
-/// to match the contract's tightened verify (#249).
+/// state (#249).
 pub fn make_inbox_state_with_ek(
     owner_sk: &MlDsaSigningKey<MlDsa65>,
     messages: Vec<Message>,

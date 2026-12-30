@@ -924,12 +924,12 @@ command = "scripts/check-excluded-crates.sh"
 args = ["test"]
 
 [tasks.test-inbox]
-description = "Run inbox contract integration tests (host build). Issue #199: inbox is outside the workspace."
+description = "Run all of the inbox contract's tests with its contract feature, which test-excluded leaves off (host build). Issue #199: inbox is outside the workspace."
 script_runner = "bash"
 script = '''
 set -euo pipefail
 cd "${CARGO_MAKE_WORKING_DIRECTORY}/contracts/inbox"
-cargo test --features contract --test integration
+cargo test --locked --features contract
 '''
 
 [tasks.clippy]
