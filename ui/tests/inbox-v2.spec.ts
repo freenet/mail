@@ -256,6 +256,10 @@ test.describe("Inbox v2 (offline)", () => {
       page.locator(tid(TID.fmToast), { hasText: "Ask them for their new address" }),
     ).toBeVisible();
     await expect(sheet).toBeVisible();
+    // A refused recipient is logged as an error: that one line and no other.
+    expect(errors.splice(0)).toEqual([
+      expect.stringContaining("Ask them for their new address"),
+    ]);
     await page.locator(".sheet-x").click();
 
     await switchTo(page, "address2");

@@ -994,6 +994,10 @@ else
 fi
 echo "Using dev-server port $PORT"
 
+# dx serves the page of an earlier build while it compiles this one, which
+# would pass the readiness check below: remove it, so only this build's page can.
+rm -f "${CARGO_TARGET_DIR:-$ROOT/target}/dx/app/debug/web/public/index.html"
+
 # Start the dev server in its own process group, so the run can stop all of
 # it: dx starts children, and killing only the shell that launched it left
 # `dx serve` running, with its cwd in this worktree, after the run ended.
@@ -1014,7 +1018,11 @@ trap stop_dx EXIT
 # Poll for readiness.
 echo "Waiting for dev server on port $PORT..."
 SERVER_READY=false
-for i in $(seq 1 90); do
+for i in $(seq 1 400); do
+    if ! kill -0 "$DX_PID" 2>/dev/null; then
+        echo "ERROR: dx serve stopped before it served the app" >&2
+        exit 1
+    fi
     # Match on the wasm bundle script tag — the dx 0.7 served HTML no
     # longer contains a literal `freenet-email-app` string the way the
     # earlier dx version did.
@@ -1027,7 +1035,7 @@ for i in $(seq 1 90); do
     sleep 3
 done
 if [ "$SERVER_READY" != "true" ]; then
-    echo "ERROR: Dev server failed to start within 270s"
+    echo "ERROR: Dev server failed to start within 20 minutes"
     exit 1
 fi
 
