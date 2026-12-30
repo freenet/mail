@@ -456,7 +456,7 @@ dt "inbox v2: an invite's use is due until the inbox shows it" "$D/inbox_v2.rs" 
     an_invites_use_is_published_again_when_its_update_was_lost
 dt "inbox v2: an invite's use counts only what left the inbox" "$D/inbox_v2.rs" \
     'let gone = gone(&e, tombstones, known_time);' 'let gone = count(e.drained.len());' \
-    an_invites_use_waits_for_the_message_it_counts_to_leave,an_invites_use_with_the_tombstones_full_counts_what_left
+    a_use_never_rests_on_a_time_only_the_page_has,an_invites_use_with_the_tombstones_full_counts_what_left
 dt "inbox v2: a use the full usage set cuts is not signed" "$D/inbox_v2.rs" \
     'if gone > shown && !cut && !crowds_out {' 'if gone > shown && !crowds_out {' \
     a_use_the_full_usage_set_would_cut_is_not_signed_again
