@@ -166,8 +166,10 @@ recovery-key codec. Its encoding is pinned per variant in
   `UpdateInboxV2` drains the state it is given before signing any change, and a
   message is tombstoned only in an update returned after it was stored. An
   invite's count goes out with each update until the inbox shows it
-  (`InboxRecord.usage_due`), whether or not its message needed a tombstone, but
-  never while a message it counts is still in the inbox.
+  (`InboxRecord.usage_due`), whether or not its message needed a tombstone, and
+  the jobs do not wait for the clock to send it. It counts only messages the
+  update keeps out of the inbox, and is not signed while the contract's full
+  usage set would cut it.
   `SealV2` picks the admission (held pass, owner, quarantine), clamps
   `sent_time` into the recipient's window, and reports a lapsed pass or a full
   queue; the caller reads the inbox back, since a filtered update is not an

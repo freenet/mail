@@ -314,7 +314,10 @@ fn drain_own(
     let pending = state
         .messages
         .keys()
-        .any(|id| !state.owner.tombstones.contains_key(id));
+        .any(|id| !state.owner.tombstones.contains_key(id))
+        // An invite's count not seen published goes out without waiting for
+        // the clock.
+        || v2::record(s, &me.addr).is_ok_and(|(_, rec)| !rec.usage_due.is_empty());
     // The clock moves with what is left of the slice, none at all included:
     // it then moves only as far as keeps every message still in the inbox.
     let change = if clock && now >= state.time.owner_time.saturating_add(v2::CLOCK_LAG) {

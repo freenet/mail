@@ -454,12 +454,28 @@ dt "inbox v2: an invite's use is published without a tombstone" "$D/inbox_v2.rs"
 dt "inbox v2: an invite's use is due until the inbox shows it" "$D/inbox_v2.rs" \
     'rec.usage_due.extend(&drained.usage);' 'rec.usage_due = drained.usage.clone();' \
     an_invites_use_is_published_again_when_its_update_was_lost
-dt "inbox v2: an invite's use waits for the message it counts" "$D/inbox_v2.rs" \
-    'if !cut && !counted_twice {' 'if !cut {' \
-    an_invites_use_waits_for_the_message_it_counts_to_leave
+dt "inbox v2: an invite's use counts only what left the inbox" "$D/inbox_v2.rs" \
+    'let gone = count(gone.count());' 'let gone = { let _ = gone; count(e.drained.len()) };' \
+    an_invites_use_waits_for_the_message_it_counts_to_leave,an_invites_use_with_the_tombstones_full_counts_what_left
 dt "inbox v2: a use the full usage set cuts is not signed" "$D/inbox_v2.rs" \
-    'if !cut && !counted_twice {' 'if !counted_twice {' \
+    'if gone > shown && !cut {' 'if gone > shown {' \
     a_use_the_full_usage_set_would_cut_is_not_signed_again
+dt "inbox v2: an update carries no more uses than the contract takes" "$D/inbox_v2.rs" \
+    'if out.len() == w::MAX_USAGE {' 'if false {' \
+    an_update_carries_no_more_uses_than_the_contract_takes
+dt "inbox v2: a page's usage entry is checked before it counts as published" "$D/inbox_v2.rs" \
+    '.filter(|u| genuine_usage(me, &id, u, state.owner.version))' '' \
+    a_page_cannot_say_a_use_is_published
+dt "inbox v2: a dead invite's use is not signed" "$D/inbox_v2.rs" \
+    '|| dead(e.max_expiry) {' '{' \
+    a_dead_or_missing_invite_is_due_no_more
+dt "inbox v2: an unreadable ledger entry never holds the time back" "$D/inbox_v2.rs" \
+    'let Ok(Some((generation, e))) = load::<LedgerEntry>(s, &at) else {' \
+    'let Some((generation, e)) = load::<LedgerEntry>(s, &at)? else {' \
+    an_unreadable_ledger_entry_holds_up_neither_uses_nor_the_time
+dt "inbox v2 jobs: a use not yet published does not wait for the clock" "$D/inbox_jobs.rs" \
+    '|| v2::record(s, &me.addr).is_ok_and(|(_, rec)| !rec.usage_due.is_empty());' ';' \
+    a_use_not_seen_published_goes_out_with_nothing_else_to_do
 dt "inbox v2: another pass id is held beside the first" "$D/inbox_v2.rs" \
     '            held.push(pass.clone());' '            held = vec![pass.clone()];' \
     a_reissued_pass_is_used_after_a_revoke_in_either_order

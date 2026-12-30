@@ -315,9 +315,9 @@ pub struct LedgerEntry {
     pub max_expiry: u64,
     pub renew_at: u64,
     pub revoked: bool,
-    /// Invite mail drained under it, by id: `used` is its size, which only
-    /// grows, so no usage entry ever signs a lower `used` (decision 23).
-    pub drained: BTreeSet<B32>,
+    /// Invite mail drained under it, by id, with its `sent_time`. It only
+    /// grows, and a usage entry counts those of it no longer in the inbox.
+    pub drained: BTreeMap<B32, u64>,
     /// The largest expiry of a certificate seen to reach the contact.
     pub delivered: u64,
     pub pending: Option<Pending>,
@@ -879,7 +879,7 @@ fn new_entry(
         max_expiry: 0,
         renew_at: 0,
         revoked: false,
-        drained: BTreeSet::new(),
+        drained: BTreeMap::new(),
         delivered: 0,
         pending: None,
         revoked_epoch: 0,
@@ -996,7 +996,8 @@ fn prune_ledger(
     for pass_id in ids.iter().cycle().skip(start).take(n) {
         rec.pruned_to = Some(*pass_id);
         let at = item(ItemKind::PassLedger, &me.addr, pass_id.as_slice());
-        let Some((generation, e)) = load::<LedgerEntry>(s, &at)? else {
+        // One that will not read stays, and never holds the time back.
+        let Ok(Some((generation, e))) = load::<LedgerEntry>(s, &at) else {
             continue;
         };
         if !prunable(rec, pass_id, &e, owner_time) {
@@ -1520,7 +1521,7 @@ fn store_opened(
     {
         let at = item(ItemKind::PassLedger, &me.addr, cert.pass_id.as_slice());
         if let Some((generation, mut e)) = load::<LedgerEntry>(s, &at)? {
-            if e.drained.insert(*id) || e.contact.is_none() {
+            if e.drained.insert(*id, m.sent_time).is_none() || e.contact.is_none() {
                 e.contact.get_or_insert(ByteArray::new(sender.0));
                 save(s, at, &e, generation)?;
             }
@@ -1530,9 +1531,23 @@ fn store_opened(
     Ok((quarantine && !contact).then_some(from))
 }
 
+/// Whether `u` is an entry this identity signed for `id`, as the contract
+/// checked it: a page's state is not trusted to say a count is published.
+fn genuine_usage(me: &Me, id: &B16, u: &w::PassUsage, owner_version: u64) -> bool {
+    let bytes = w::usage_bytes(&me.addr.0, id, u.used, u.expiry, u.owner_version);
+    u.pass_id == *id
+        && u.owner_version <= owner_version
+        && me
+            .issuer
+            .verifying_key()
+            .verify_strict(&bytes, &ed25519_dalek::Signature::from_bytes(&u.sig))
+            .is_ok()
+}
+
 /// The counts to sign now, of the invites in `rec.usage_due`: pass id, used,
-/// expiry. One that `state` shows, or whose entry is dead at `owner_time`, is
-/// due no more. `tombstones` and `owner_time` are what this update signs.
+/// expiry. `tombstones` and `owner_time` are what this update signs. An
+/// invite is due until `state` shows its whole count, or the contract would
+/// drop the entry as dead.
 fn due_usage(
     s: &Space<'_>,
     me: &Me,
@@ -1541,37 +1556,51 @@ fn due_usage(
     tombstones: &BTreeMap<B32, u64>,
     owner_time: u64,
 ) -> Vec<(B16, u8, u64)> {
+    let dead = |expiry: u64| expiry.saturating_add(w::WINDOW_BACK) <= owner_time;
+    let count = |n: usize| u8::try_from(n).unwrap_or(u8::MAX);
+    let live: BTreeSet<&B16> = state
+        .usage
+        .iter()
+        .filter(|(_, u)| !dead(u.expiry))
+        .map(|(id, _)| id)
+        .collect();
     let mut out = Vec::new();
     for id in rec.usage_due.clone() {
+        // The contract refuses an update with more.
+        if out.len() == w::MAX_USAGE {
+            break;
+        }
         let at = item(ItemKind::PassLedger, &me.addr, id.as_slice());
-        // One that will not read holds nothing else up: it stays due.
-        let Ok(Some((_, e))) = load::<LedgerEntry>(s, &at) else {
-            continue;
+        let e = match load::<LedgerEntry>(s, &at) {
+            Ok(Some((_, e))) => e,
+            Ok(None) if matches!(crate::handlers::listed_but_unreadable(s, &at), Ok(false)) => {
+                rec.usage_due.remove(&id);
+                continue;
+            }
+            // One that will not read holds nothing else up: it stays due.
+            _ => continue,
         };
-        let used = u8::try_from(e.drained.len()).unwrap_or(u8::MAX);
-        let seen = state.usage.get(&id).is_some_and(|u| u.used >= used);
-        if seen || e.max_expiry.saturating_add(w::WINDOW_BACK) <= owner_time {
+        let shown = state
+            .usage
+            .get(&id)
+            .filter(|u| genuine_usage(me, &id, u, state.owner.version))
+            .map_or(0, |u| u.used);
+        if shown >= count(e.drained.len()) || dead(e.max_expiry) {
             rec.usage_due.remove(&id);
             continue;
         }
         // The contract would cut it, and it would be signed on every update.
-        let cut = state.usage.len() >= w::MAX_USAGE
-            && state
-                .usage
-                .last_key_value()
-                .is_some_and(|(last, _)| id > *last);
-        // A counted message this update leaves in the inbox (the one that
-        // dropped it was lost, or the tombstones are full) would count twice,
-        // and the contract drop another nobody has drained.
-        let counted_twice = e.drained.iter().any(|mid| {
-            !tombstones.contains_key(mid)
-                && state
-                    .messages
-                    .get(mid)
-                    .is_some_and(|m| m.sent_time.saturating_add(w::WINDOW_BACK) >= owner_time)
+        let cut = live.len() >= w::MAX_USAGE && live.last().is_some_and(|last| id > **last);
+        // Only what this update keeps out of the inbox. A message it leaves
+        // there (the tombstones are full) already takes one of the invite's
+        // places: counted too, it would take two, and the contract would drop
+        // another message nobody has drained.
+        let gone = e.drained.iter().filter(|(mid, sent)| {
+            tombstones.contains_key(*mid) || sent.saturating_add(w::WINDOW_BACK) < owner_time
         });
-        if !cut && !counted_twice {
-            out.push((id, used, e.max_expiry));
+        let gone = count(gone.count());
+        if gone > shown && !cut {
+            out.push((id, gone, e.max_expiry));
         }
     }
     out
