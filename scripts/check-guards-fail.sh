@@ -1269,10 +1269,20 @@ guard "share asks the gate" "$STAGE/ui/src/app/settings.rs" \
 guard "an unconfirmed identity publishes nothing" "$STAGE/ui/src/api.rs" \
     '        (_, Some(false), _) | (_, None, Some(false)) => NotFoundRoute::OwnUnconfirmed,
         (_, Some(true), _) => NotFoundRoute::OwnInbox,
-        (_, None, Some(true)) => NotFoundRoute::OwnAftRecord,' \
+        (_, None, Some(true)) if v1_send => NotFoundRoute::OwnAftRecord,' \
     '        (_, Some(_), _) => NotFoundRoute::OwnInbox,
-        (_, None, Some(_)) => NotFoundRoute::OwnAftRecord,' \
+        (_, None, Some(_)) if v1_send => NotFoundRoute::OwnAftRecord,' \
     "tests:an_unconfirmed_identity_never_self_heals" ui_notfound_tests
+guard "only the v0.2.x way of sending publishes an empty token record" "$STAGE/ui/src/api.rs" \
+    '        (_, None, Some(true)) if v1_send => NotFoundRoute::OwnAftRecord,' \
+    '        (_, None, Some(true)) => NotFoundRoute::OwnAftRecord,' \
+    "tests:own_aft_when_only_aft" ui_notfound_tests
+guard "a new identity needs token parameters only for the v0.2.x way of sending" "$STAGE/ui/src/app/identity_store.rs" \
+    '    if v1_send {
+        let aft_params' \
+    '    if true {
+        let aft_params' \
+    "tests:publishing_an_identity_asks_for_token_parameters_only_to_send_the_v0_2_way" ui_local_tests
 ut "NotFound is confirmed before an identity counts as gone" "$M/successor.rs" \
     '            Ok(Reply::Status(status)) if status.unreadable_identities == 0' \
     '            Ok(Reply::Status(_))' \
@@ -1724,6 +1734,9 @@ guard "the production publish sets the flag" "$STAGE/Makefile.toml" \
     'FREENET_MAIL_SCRUB=1 cargo make publish-production-flow' \
     'cargo make publish-production-flow' \
     "not ok - publish-production does not set the flag" scrub_release_tests
+guard "release.sh tests a build that sends as a release does" "$STAGE/scripts/release.sh" \
+    '    cargo make test-e2e-inbox-v2' '    cargo make test-e2e-real-node' \
+    "not ok - release.sh does not test sending the way a release sends" scrub_release_tests
 guard "release.sh goes through that publish" "$STAGE/scripts/release.sh" \
     'cargo make publish-production
 PUBLISHED=1' \

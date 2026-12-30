@@ -736,45 +736,21 @@ pub(crate) async fn confirm_identity(
         .iter()
         .find(|i| i.addr == addr)
         .ok_or("this identity is no longer here")?;
-    // A retry after the record timed out finds it confirmed already.
+    // A retry after the wait below timed out finds it confirmed already.
     if !info.confirmed {
         let generation = ops::confirm_identity(addr, info.generation)
             .await
             .map_err(|e| e.to_string())?;
         Identity::set_confirmed(&addr, generation, user);
     }
-    // Its inbox and token record were not published while it was unconfirmed
-    // (`api::classify_notfound`): the GETs this sends again now can. A send
-    // needs the token record, so the prompt waits until the page holds it.
+    // Nothing was published for it while it was unconfirmed
+    // (`api::classify_notfound`): this load publishes it, and starts its v2
+    // inbox. A send needs that inbox (one to yourself is delivered to it), so
+    // the prompt waits for it. It does not wait for the token record, which
+    // only a send the v0.2.x way needs (`v2::V1_SEND`, test builds only): one
+    // made straight after confirming can fail and has to be sent again.
     load_identities().await;
-    wait_for_token_record(addr).await
-}
-
-/// How long confirming waits for the token record to load.
-#[cfg(feature = "use-node")]
-const TOKEN_RECORD_WAIT_MS: u32 = 30_000;
-
-#[cfg(feature = "use-node")]
-async fn wait_for_token_record(addr: Addr) -> Result<(), String> {
-    const STEP_MS: u32 = 200;
-    for _ in 0..TOKEN_RECORD_WAIT_MS / STEP_MS {
-        let loaded =
-            Identity::by_addr(&addr).is_some_and(|i| crate::aft::AftRecords::has_record(&i));
-        if loaded {
-            return Ok(());
-        }
-        gloo_timers::future::TimeoutFuture::new(STEP_MS).await;
-    }
-    Err(
-        "This identity is confirmed, but its sending allowance has not loaded yet. \
-         Your draft is kept: try again in a moment."
-            .into(),
-    )
-}
-
-#[cfg(not(feature = "use-node"))]
-async fn wait_for_token_record(_addr: Addr) -> Result<(), String> {
-    Ok(())
+    crate::v2::owner::wait_ready(&addr).await
 }
 
 /// A page load: the identities, then the migration, which runs after them so
@@ -1074,6 +1050,11 @@ pub(crate) async fn initial_inbox_state(
 pub(crate) async fn publish_or_recover(identity: Identity, backed_up: bool) {
     let alias = identity.alias.clone();
     let addr = identity.addr;
+    // Its v2 inbox, which mail to it needs, does not wait for the user to open
+    // it: they may share the address and close the page.
+    if identity.confirmed {
+        crate::v2::owner::start(addr);
+    }
     let Err(e) = publish(identity, backed_up).await else {
         return;
     };
@@ -1106,8 +1087,7 @@ fn publish_failure_text(alias: &str, error: &str) -> String {
     )
 }
 
-/// Publish a new or restored identity: its inbox, its AFT record and its
-/// token-generator delegate, then the identity itself. Runs in a task; the
+/// Publish a new or restored identity ([`node_actions`]). Runs in a task; the
 /// node work is handed to the node loop.
 pub(crate) async fn publish(identity: Identity, backed_up: bool) -> Result<(), DynError> {
     // Offline, the in-page delegate holds the identity and there is no node
@@ -1119,41 +1099,129 @@ pub(crate) async fn publish(identity: Identity, backed_up: bool) -> Result<(), D
         });
         return Ok(());
     }
-    let state =
+    for action in node_actions(identity, backed_up, crate::v2::V1_SEND).await? {
+        send_action(action);
+    }
+    Ok(())
+}
+
+/// What the node loop does for a new or restored identity: PUT its v0.2.x
+/// inbox, then list the identity. The v0.2.x inbox is still needed: "Share
+/// address" gives its address, and importing a contact reads their keys from
+/// it. The v2 inbox is made by `v2::owner` ([`publish_or_recover`] starts it).
+///
+/// Only a build that sends the v0.2.x way (`v1_send`) also needs the token
+/// record and the token-generator delegate. The parameters of that delegate
+/// carry the signing seed, and a release's mail delegate refuses to give them.
+async fn node_actions(
+    identity: Identity,
+    backed_up: bool,
+    v1_send: bool,
+) -> Result<Vec<NodeAction>, DynError> {
+    let inbox_state =
         initial_inbox_state(&identity, identity.required_tier, identity.max_age_secs).await?;
-    let aft_params = ops::SecretBytes(
-        ops::v1_aft_params(identity.addr)
-            .await
-            .map_err(|e| format!("token generator parameters: {e}"))?,
-    );
     let alias = identity.alias.clone();
-    send_action(NodeAction::CreateContract {
+    let mut actions = vec![NodeAction::CreateContract {
         alias: alias.clone(),
         contract_type: crate::app::ContractType::InboxContract,
         identity: Box::new(identity.clone()),
-        inbox_state: state,
-    });
-    send_action(NodeAction::CreateDelegate {
-        alias: alias.clone(),
-        identity: Box::new(identity.clone()),
-        aft_params,
-    });
-    send_action(NodeAction::CreateContract {
-        alias,
-        contract_type: crate::app::ContractType::AFTContract,
-        identity: Box::new(identity.clone()),
-        inbox_state: Vec::new(),
-    });
-    send_action(NodeAction::CreateIdentity {
+        inbox_state,
+    }];
+    if v1_send {
+        let aft_params = ops::SecretBytes(
+            ops::v1_aft_params(identity.addr)
+                .await
+                .map_err(|e| format!("token generator parameters: {e}"))?,
+        );
+        actions.push(NodeAction::CreateDelegate {
+            alias: alias.clone(),
+            identity: Box::new(identity.clone()),
+            aft_params,
+        });
+        actions.push(NodeAction::CreateContract {
+            alias,
+            contract_type: crate::app::ContractType::AFTContract,
+            identity: Box::new(identity.clone()),
+            inbox_state: Vec::new(),
+        });
+    }
+    actions.push(NodeAction::CreateIdentity {
         identity: Box::new(identity),
         backed_up,
     });
-    Ok(())
+    Ok(actions)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A release's delegate refuses `V1AftParams`, so asking for them failed
+    /// the whole setup of a new identity. Only a build that sends the v0.2.x
+    /// way asks, and only it publishes the token record and generator.
+    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
+    #[test]
+    fn publishing_an_identity_asks_for_token_parameters_only_to_send_the_v0_2_way() {
+        use crate::mail_delegate::V1_AFT_PARAMS_CALLS;
+        use futures::executor::block_on;
+        let (info, _) = block_on(ops::create_identity(
+            "publish-actions".into(),
+            String::new(),
+        ))
+        .unwrap();
+        let run = |v1_send| {
+            let before = V1_AFT_PARAMS_CALLS.get();
+            let identity = Identity::from_info(&info, crate::app::UserId::new());
+            let actions = block_on(node_actions(identity, true, v1_send)).unwrap();
+            let names: Vec<String> = actions
+                .iter()
+                .map(|a| match a {
+                    NodeAction::CreateContract { contract_type, .. } => contract_type.to_string(),
+                    NodeAction::CreateDelegate { .. } => "token generator".into(),
+                    NodeAction::CreateIdentity { .. } => "identity".into(),
+                    other => panic!("unexpected action {other:?}"),
+                })
+                .collect();
+            (names.join(", "), V1_AFT_PARAMS_CALLS.get() - before)
+        };
+        assert_eq!(run(false), ("InboxContract, identity".into(), 0));
+        assert_eq!(
+            run(true),
+            (
+                "InboxContract, token generator, AFTContract, identity".into(),
+                1
+            )
+        );
+    }
+
+    /// Mail to a new identity needs its v2 inbox, so that is started with the
+    /// identity and not when the user first opens it.
+    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
+    #[test]
+    fn a_new_identitys_v2_inbox_starts_before_it_is_opened() {
+        use dioxus::prelude::*;
+        use futures::FutureExt;
+        thread_local!(static ADDR: Cell<Option<Addr>> = const { Cell::new(None) });
+        fn page() -> Element {
+            use_hook(|| {
+                let (info, _) = futures::executor::block_on(ops::create_identity(
+                    "starts-its-inbox".into(),
+                    String::new(),
+                ))
+                .unwrap();
+                assert!(!crate::v2::owner::started(&info.addr));
+                let identity = Identity::from_info(&info, crate::app::UserId::new());
+                publish_or_recover(identity, true)
+                    .now_or_never()
+                    .expect("offline, publishing waits for nothing");
+                ADDR.set(Some(info.addr));
+            });
+            rsx! {}
+        }
+        VirtualDom::new(page).rebuild_in_place();
+        let addr = ADDR.get().expect("the page ran");
+        assert!(crate::v2::owner::started(&addr));
+    }
 
     /// A finished deletion tells scrub: its absence from the list is no proof.
     #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
