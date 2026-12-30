@@ -3,8 +3,9 @@
 //! accepts the sender, which sends them a pass (a silent system message
 //! carrying it), or drops the message.
 //!
-//! A message waits here while its sender holds no live pass from this
-//! identity and the owner has not accepted it. Accepted messages are recorded
+//! A message waits here while its sender has no pass from this identity (a
+//! contact whose pass lapsed, and was not replaced yet, still counts as having
+//! one) and the owner has not accepted it. Accepted messages are recorded
 //! in the identity's settings item, so one stays in the inbox after a later
 //! revocation; a revoked sender's new mail comes back here.
 

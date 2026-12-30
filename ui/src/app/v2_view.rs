@@ -17,6 +17,10 @@ fn day(secs: u64) -> String {
         .unwrap_or_default()
 }
 
+fn now_secs() -> u64 {
+    chrono::Utc::now().timestamp().max(0) as u64
+}
+
 fn own_label(alias: &str) -> Option<String> {
     address::normalize_label(alias, false).ok().map(|l| l.0)
 }
@@ -566,6 +570,11 @@ fn ContactRow(me: Addr, row: contacts::Row) -> Element {
         Issued::NotYet => (
             "They have no pass from you yet; your first message gives them one.".to_string(),
             "none",
+        ),
+        // The delegate keeps a lapsed pass until it can send its replacement.
+        Issued::Live { expiry, .. } if *expiry <= now_secs() => (
+            format!("Their pass to you lapsed on {}. They get a new one with your next message, if not before.", day(*expiry)),
+            "lapsed",
         ),
         Issued::Live { expiry, .. } => (
             format!("Their pass to you is live until {}, renewed while you are in touch.", day(*expiry)),

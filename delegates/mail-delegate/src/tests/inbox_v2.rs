@@ -832,6 +832,8 @@ fn pass_timing_is_coarse_and_spread() {
             pending: None,
             revoked_epoch: 0,
             misses: 0,
+            delivered_epoch: 0,
+            established: false,
         };
         inbox_v2::start_term(&mut e, now, &mut rng);
         assert_eq!(e.expiry % DAY, 0, "expiry to the day");

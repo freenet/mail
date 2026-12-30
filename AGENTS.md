@@ -186,11 +186,18 @@ recovery-key codec. Its encoding is pinned per variant in
   quarantine, whether or not the user writes to that contact; it reads back
   (the message held or tombstoned in the contact's inbox) and seals it again
   every 6 hours until it lands. Mail to the contact carries the same
-  certificate and is read back the same way. A contact's inbox is found under
-  our own Ghost Key master. An owner update takes `OWNER_SLOTS` (one message's
-  worth) of the run's message slice, so the per-run drain limit holds whatever
-  the mix. Renewals have their own allowance and do not use the slice: at most
-  `RENEW_PER_RUN` sent and `RENEW_LOOKS_PER_RUN` contacts looked at in a run,
+  certificate and is read back the same way. Which certificate is newer goes by
+  epoch, then expiry (lifetimes are drawn, so a reissue may expire before the
+  one it replaces). A pass that expired after its contact had it stays in the
+  ledger until it is replaced (a full ledger gives up all of these), and its
+  replacement is sent like a renewal; a first pass is never sent unprompted.
+  While no pass of the contact's admits the update, the job leaves the pass as
+  it is and tries again every `NO_PASS_RETRY`, with no end. A contact's inbox
+  is found under our own Ghost Key master. An owner update takes `OWNER_SLOTS`
+  (one message's worth) of the run's message slice, so the per-run drain limit
+  holds whatever the mix. Renewals have their own allowance and do not use the
+  slice: at most `RENEW_PER_RUN` sent and `RENEW_LOOKS_PER_RUN` contacts looked
+  at in a run,
   each send charged to the duty budget at `RENEW_COST_MS` (one v1 import's
   worth; the measurement is in the comment on that constant). There is no
   `RENEW_SLOTS`. A run that no page started has no page entropy: it
