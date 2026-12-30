@@ -170,10 +170,12 @@ recovery-key codec. Its encoding is pinned per variant in
   the jobs do not wait for the clock to send it. It counts only messages the
   update keeps out of the inbox, and is not signed while the contract's full
   usage set would cut it. The admission decides what is a use, so a message that
-  does not open is one too. A ledger entry that fails to read or write never
-  holds a message in the inbox: its uses wait in `InboxRecord.uncounted`.
-  `RepublishInboxV2` signs the counts again from the ledger. Only the node's
-  copy of the inbox clears `usage_due`: a page's may hold an update the network
+  does not open is one too. The count and the tombstone leave together: while
+  the invite's ledger entry fails to read or write, its message is stored but
+  stays in the inbox, holding nothing up, until it is counted or its window
+  ends. A count that would push out a message not stored yet waits.
+  `RepublishInboxV2` signs the counts again from the ledger. A page's copy of
+  the inbox never shows a count as published: it may hold an update the network
   never got.
   `SealV2` picks the admission (held pass, owner, quarantine), clamps
   `sent_time` into the recipient's window, and reports a lapsed pass or a full
