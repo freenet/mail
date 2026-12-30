@@ -135,7 +135,8 @@ state. In-session offline coverage is a separate, weaker row.
 
 | Behavior | Status | Test / recipe |
 |---|---|---|
-| Share modal contains six-word fingerprint + bs58 inbox address (#249) | auto | offline: `opens with six-word fingerprint, bs58 inbox address, and copy button` |
+| Share modal contains six-word fingerprint + `name@address` | auto | offline: `opens with six-word fingerprint, address, and copy button` |
+| What Share gives works in "Add a contact" and "Import contact"; a v0.2.x address still imports | auto | offline (`inbox-v2.spec.ts`): `what Share gives works in both contact forms`; iso: `cargo make test-e2e-inbox-v2` |
 | Import contact: alias → resolves in compose | auto | offline: `import contact card → appears in contacts section → compose accepts alias` |
 | Verify checkbox tick → badge flips to verified | auto | offline: `ticking the verify card flips the contact's badge to verified` |
 | Verify button promotes unverified contact in place (#87) | auto | offline: `Verify button promotes an unverified contact in place` |

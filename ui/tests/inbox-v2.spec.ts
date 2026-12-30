@@ -561,6 +561,67 @@ test.describe("Inbox v2 (offline)", () => {
     expect(errors).toEqual([]);
   });
 
+  test("what Share gives works in both contact forms", async ({ page }) => {
+    const errors = watchConsole(page);
+    await page.goto("/");
+    await waitForApp(page);
+    // Two people to add. Their identities are deleted once shared, so they
+    // are not the page's own; their inboxes stay in the page's network.
+    const shared: Record<string, string> = {};
+    for (const alias of ["erin", "fay"]) {
+      await createIdentity(page, alias);
+      await selectIdentity(page, alias);
+      await myAddress(page);
+      await openNav(page);
+      await page.locator(tid(TID.fmLogout)).click();
+      const row = page.locator(`${tid(TID.fmIdRow)}[data-alias="${alias}"]`);
+      await row.locator(tid(TID.fmIdShare)).click();
+      const modal = page.locator(tid(TID.fmShareModal));
+      shared[alias] = (await modal.getAttribute("data-share-text")) ?? "";
+      expect(shared[alias]).toMatch(
+        new RegExp(`^${alias}@[1-9A-HJ-NP-Za-km-z]{36}\nverify: [a-z]+(-[a-z]+){5}$`),
+      );
+      await modal.locator(".modal-x").dispatchEvent("click");
+      await row.locator(tid(TID.fmIdDelete)).click();
+      await page.locator(tid(TID.fmDeleteConfirmInput)).fill(alias);
+      await page.locator(tid(TID.fmDeleteConfirmSubmit)).click();
+      await expect(row).toHaveCount(0);
+    }
+
+    // Import contact: the same six words, and the name it suggests.
+    await page.locator(tid(TID.fmContactImport)).click();
+    const form = page.locator(tid(TID.fmImportContactModal));
+    const name = form.locator("#import-alias-input");
+    const paste = form.locator("textarea");
+    await paste.fill(shared.fay);
+    await expect(name).toHaveValue("fay");
+    // Another address in the field: the name filled in goes with the old one.
+    await paste.fill(shared.erin);
+    await expect(name).toHaveValue("erin");
+    const words = form.locator(`${tid(TID.fmImportFp)} .verify-word .w`);
+    await expect(words).toHaveCount(6);
+    expect((await words.allTextContents()).join("-")).toBe(shared.erin.split("verify: ")[1]);
+    // A typo says what is wrong, and leaves nothing to import.
+    const at = shared.erin.indexOf("@") + 10;
+    const other = shared.erin[at] === "z" ? "y" : "z";
+    await paste.fill(shared.erin.slice(0, at) + other + shared.erin.slice(at + 1));
+    await expect(form.getByRole("alert")).toContainText("typo");
+    await expect(form.locator(tid(TID.fmImportSubmit))).toBeDisabled();
+    await paste.fill(shared.erin);
+    await form.locator(tid(TID.fmImportSubmit)).click();
+    await expect(form).toHaveCount(0);
+    await expect(page.locator('[data-testid="contact-row"][data-alias="erin"]')).toBeVisible();
+
+    // Add a contact, a one-line field: a paste loses its line break there.
+    await selectIdentity(page, "address1");
+    await expect(await addContact(page, shared.fay)).toContainText("Added fay");
+    await closeSettings(page);
+    for (const who of ["erin", "fay"]) {
+      await expect(await send(page, who, `to ${who}`)).toHaveAttribute("data-delivered", "true");
+    }
+    expect(errors).toEqual([]);
+  });
+
   test("without the fixture there is no such warning", async ({ page }) => {
     await page.goto("/");
     await waitForApp(page);

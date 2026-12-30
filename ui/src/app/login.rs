@@ -1007,17 +1007,10 @@ pub(super) fn Identities() -> Element {
         let asked_to_back_up =
             super::migration_view::BACKUP_REQUEST.read().as_ref() == Some(&identity.addr);
         let open_share = use_callback(move |()| {
-            let card = crate::app::address_book::ContactCard::from_identity(&share_id);
-            let fp = crate::app::address_book::fingerprint_words(
-                &share_id.ml_dsa_vk_bytes(),
-                &share_id.ml_kem_ek_bytes(),
-            )
-            .join("-");
-            let share_text = format!("{}\nverify: {}", card.encode(), fp);
             share_pending.set(SharePending {
                 data: Some(SharePendingData {
                     alias: share_id.alias.to_string(),
-                    share_text,
+                    share_text: crate::app::address_book::share_text(&share_id),
                 }),
             });
             share_contact_form.write().0 = true;
@@ -2410,11 +2403,11 @@ pub(super) fn ShareContactModal() -> Element {
     let mut copied: Signal<Option<CopyOutcome>> = use_signal(|| None);
 
     // Pull the verify line ("verify: w-w-w-w-w-w") out of the share
-    // text — line order is bs58-address then `verify:` (see `on_share`
+    // text — line order is address then `verify:` (see `on_share`
     // serializer) but we scan all lines symmetrically with the Import
     // parser at `ImportContactForm` so swapping the order in the future
     // doesn't break either side. The remainder (non-`verify:` lines) is
-    // the bs58 address token shown in the modal.
+    // the address shown in the modal.
     let (verify_words, contact_token): (Vec<String>, String) = {
         let mut words = Vec::new();
         let mut token_lines: Vec<&str> = Vec::new();
@@ -2534,9 +2527,11 @@ pub(super) fn ShareContactModal() -> Element {
     }
 }
 
-/// Form to import a contact from a pasted bs58 inbox address.
+/// Form to import a contact from a pasted address.
 ///
-/// The user pastes the address; we dispatch a `NodeAction::FetchContactKeys`
+/// A new address (`name@address`, what Share gives) is read from its v2 inbox
+/// and kept by `v2::contacts::import`. For a v0.2.x one we dispatch a
+/// `NodeAction::FetchContactKeys`
 /// which issues a `Get` on the recipient's inbox contract. The api.rs
 /// handler decodes the inbox state + params and drops the result into
 /// `contact_import::RESULTS`; the modal polls that thread-local in a
@@ -2566,6 +2561,7 @@ pub(super) fn ImportContactForm() -> Element {
     use crate::api::contact_import::{ImportFetchOutcome, ImportFetched};
 
     let mut import_contact_form = use_context::<Signal<ImportContact>>();
+    let mut login_controller = use_context::<Signal<LoginController>>();
     let actions = use_coroutine_handle::<NodeAction>();
 
     let mut paste_text = use_signal(String::new);
@@ -2592,6 +2588,12 @@ pub(super) fn ImportContactForm() -> Element {
     let mut fetch_ticks = use_signal(|| 0u32);
     // Whether the one retry of the GET has been sent for this fetch (#397).
     let mut fetch_retried = use_signal(|| false);
+
+    // The current keys were read by a new address, not a v0.2.x one.
+    let mut by_new_address = use_signal(|| false);
+    // Counts edits of the address, so that the answer for an address the user
+    // has since replaced is dropped.
+    let mut edits = use_signal(|| 0u64);
 
     // Poll the api.rs result table for the address we asked about. Runs
     // while the modal is mounted; the fetch completes in well under a
@@ -2676,6 +2678,17 @@ pub(super) fn ImportContactForm() -> Element {
         }
     });
 
+    // Take the name the address in the field suggests. A name this form filled
+    // in for the address before goes with it: kept, it would be saved for the
+    // wrong person.
+    let mut suggest_name = move |name: Option<String>| {
+        let filled_in = card_suggested_alias.peek().clone().unwrap_or_default();
+        if *local_alias.peek() == filled_in {
+            local_alias.set(name.clone().unwrap_or_default());
+        }
+        card_suggested_alias.set(name);
+    };
+
     // Parse a pasted (or prefilled) inbox-address blob and kick off the
     // key fetch. Factored out of the textarea handler so the #272
     // "Add to address book" prefill path can reuse the exact same parse +
@@ -2685,6 +2698,15 @@ pub(super) fn ImportContactForm() -> Element {
         error_msg.set(String::new());
         fingerprint_words.set(None);
         fetched_keys.set(None);
+        by_new_address.set(false);
+        let edit = *edits.peek() + 1;
+        edits.set(edit);
+        // Whatever was being fetched is no longer the address in the field.
+        fetching.set(false);
+        let replaced = pending_address.write().take();
+        if let Some(old) = replaced {
+            crate::api::contact_import::cancel(&old);
+        }
 
         // Pull the verify phrase if the sender included one
         // (`<addr>\nverify: <words>` from `ShareContactModal`).
@@ -2700,21 +2722,46 @@ pub(super) fn ImportContactForm() -> Element {
         }
         verify_phrase.set(phrase);
         let Some(addr_input) = addr_line else {
-            pending_address.set(None);
-            fetching.set(false);
             return;
         };
+
+        let parsed = crate::address::parse_recipient(addr_input);
+        if let Ok(crate::address::Recipient::Address { label, addr }) = parsed {
+            suggest_name(label);
+            by_new_address.set(true);
+            fetch_ticks.set(0);
+            fetch_retried.set(false);
+            fetching.set(true);
+            spawn(async move {
+                let read = crate::v2::contacts::resolve(freenet_mail_protocol::Addr(addr)).await;
+                if *edits.peek() != edit {
+                    return;
+                }
+                fetching.set(false);
+                match read {
+                    Ok(r) => {
+                        fingerprint_words.set(Some(crate::app::address_book::fingerprint_words(
+                            &r.vk, &r.kem_ek,
+                        )));
+                        fetched_keys.set(Some((
+                            r.vk,
+                            r.kem_ek,
+                            freenet_mail_wire_v1::aft::Tier::Day1,
+                            0,
+                            Some(crate::v2::CODE_HASH.trim().to_string()),
+                        )));
+                    }
+                    Err(e) => error_msg.set(format!("Could not fetch inbox: {e}")),
+                }
+            });
+            return;
+        }
 
         match crate::app::address_book::ContactCard::decode(addr_input) {
             Ok(card) => {
                 // Preserve the sender's advertised alias regardless of
                 // whether the user keeps or overrides it as local_alias.
-                card_suggested_alias.set(card.suggested_alias.clone());
-                if local_alias.read().is_empty()
-                    && let Some(ref s) = card.suggested_alias
-                {
-                    local_alias.set(s.clone());
-                }
+                suggest_name(card.suggested_alias.clone());
                 if description.read().is_empty()
                     && let Some(ref s) = card.suggested_description
                 {
@@ -2782,9 +2829,13 @@ pub(super) fn ImportContactForm() -> Element {
                 }
             }
             Err(e) => {
-                if !text.trim().is_empty() {
-                    error_msg.set(format!("Could not parse inbox address: {e}"));
-                }
+                error_msg.set(match parsed {
+                    Ok(crate::address::Recipient::Invite(_)) => {
+                        "This is an invite. Add it in Settings, Address & new contacts.".into()
+                    }
+                    Err(why) => format!("Could not read this address: {why}."),
+                    Ok(_) => format!("Could not read this address: {e}."),
+                });
             }
         }
     };
@@ -2893,14 +2944,14 @@ pub(super) fn ImportContactForm() -> Element {
                 }
                 div { class: "modal-body",
                     p { class: "field-help", style: "margin: -4px 0 14px;",
-                        "Paste your contact's inbox address. We fetch their pubkeys from the inbox contract and show the fingerprint — confirm it through a separate channel before you tick the verify box."
+                        "Paste your contact's address. We fetch their public keys from their inbox and show the fingerprint — confirm it through a separate channel before you tick the verify box."
                     }
                     div { class: "field",
                         label { class: "field-label", r#for: "import-address-input", "Inbox address" }
                         textarea {
                             id: "import-address-input",
                             class: "textarea",
-                            placeholder: "e.g. EqJ5YpEEV3XLqEvKWLQHFhGAac2qXzSUoE6k2zbdnXBr",
+                            placeholder: "name@address",
                             rows: "3",
                             value: "{paste_text}",
                             oninput: move |evt: dioxus::prelude::Event<dioxus::html::FormData>| {
@@ -3039,7 +3090,16 @@ pub(super) fn ImportContactForm() -> Element {
                                 alias_str.into(),
                                 description.read().clone(),
                             );
-                            actions.send(NodeAction::CreateContact { contact });
+                            if *by_new_address.read() {
+                                let label = card_suggested_alias.read().clone();
+                                if let Err(e) = crate::v2::contacts::import(contact, label) {
+                                    error_msg.set(format!("The contact wasn't saved: {e}."));
+                                    return;
+                                }
+                                login_controller.write().updated = true;
+                            } else {
+                                actions.send(NodeAction::CreateContact { contact });
+                            }
                             #[cfg(feature = "use-node")]
                             if let Some(addr) = pending_address.read().clone() {
                                 crate::api::contact_import::cancel(&addr);

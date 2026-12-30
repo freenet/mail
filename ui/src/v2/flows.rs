@@ -294,6 +294,48 @@ fn contact_adds_report_what_was_kept() {
     assert!(crate::app::contact_store::v2_notes(&vk).is_none());
 }
 
+/// The Import form's way to add a new address: the name typed, the tick and
+/// the suggested name are kept and stored, and mail to the contact goes to
+/// their v2 inbox. A refused import leaves nothing behind.
+#[test]
+fn an_import_by_new_address_is_kept_and_reachable() {
+    let (b, c) = (identity("v2-import-b"), identity("v2-import-c"));
+    let read = |addr: Addr, name: &str| {
+        let r = block_on(contacts::resolve(addr)).unwrap();
+        crate::app::address_book::Contact {
+            local_alias: name.into(),
+            suggested_alias: None,
+            description: "from work".into(),
+            ml_dsa_vk_bytes: r.vk,
+            ml_kem_ek_bytes: r.kem_ek,
+            required_tier: freenet_mail_wire_v1::aft::Tier::Day1,
+            max_age_secs: 0,
+            verified: true,
+            inbox_wasm_hash: Some(super::CODE_HASH.trim().to_string()),
+        }
+    };
+    let import = |contact, label: &str| {
+        contacts::import_with(contact, Some(label.into()), |c| {
+            block_on(crate::app::contact_store::save(&c)).unwrap()
+        })
+    };
+    import(read(b, "Imported Bob"), "bob").unwrap();
+    let kept = contacts::by_addr(&b).unwrap();
+    assert_eq!(&*kept.local_alias, "Imported Bob");
+    assert!(kept.verified);
+    assert_eq!(contacts::recipient_addr("Imported Bob"), Some(b));
+    let stored = block_on(crate::app::contact_store::load_all()).unwrap();
+    assert!(stored.contains(&kept));
+    let label = |vk: &[u8]| crate::app::contact_store::v2_notes(vk).map(|n| n.label);
+    assert_eq!(label(&kept.ml_dsa_vk_bytes), Some(Some("bob".into())));
+
+    let taken = read(c, "Imported Bob");
+    let vk = taken.ml_dsa_vk_bytes.clone();
+    assert!(import(taken, "carol").is_err());
+    assert!(contacts::by_addr(&c).is_none());
+    assert_eq!(label(&vk), None);
+}
+
 /// A new or republished inbox is not subscribed by the delegate until it
 /// runs its jobs, and mail that arrives first would wait for the next
 /// wake-up. So after the page's PUT lands, the page sends `RunJobs` (the node

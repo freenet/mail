@@ -352,6 +352,30 @@ pub(crate) async fn add(identity: Addr, input: &str, petname: &str) -> Result<Ad
     })
 }
 
+/// Keep `contact`, which the Import form read from the inbox at its new
+/// address, whose owner suggests `label`. Like an import by a v0.2.x address,
+/// it takes the name typed, and importing a contact again under its own name
+/// replaces what is kept about it.
+pub(crate) fn import(contact: Contact, label: Option<String>) -> Result<(), String> {
+    import_with(contact, label, contact_store::save_in_background)
+}
+
+pub(super) fn import_with(
+    contact: Contact,
+    label: Option<String>,
+    persist: impl FnOnce(Contact),
+) -> Result<(), String> {
+    address_book::insert_contact(contact.clone())?;
+    // Only once it is in the address book, and before it is stored: the notes
+    // are stored with it.
+    let mut notes = contact_store::v2_notes(&contact.ml_dsa_vk_bytes).unwrap_or_default();
+    notes.label = label.or(notes.label);
+    contact_store::set_v2_notes(&contact.ml_dsa_vk_bytes, notes);
+    persist(contact);
+    bump();
+    Ok(())
+}
+
 /// "Add to address book" on a v2 message's sender: `identity` adds them by
 /// their address, so a reply by name goes to their v2 inbox.
 /// `name` is the name the row showed; one that is not a valid petname is not

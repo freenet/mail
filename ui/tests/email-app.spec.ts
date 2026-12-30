@@ -1049,7 +1049,7 @@ test.describe("Create-alias reveal stage (#52)", () => {
 });
 
 test.describe("Share modal (#52)", () => {
-  test("opens with six-word fingerprint, bs58 inbox address, and copy button", async ({
+  test("opens with six-word fingerprint, address, and copy button", async ({
     page,
   }) => {
     await page.goto("/");
@@ -1066,10 +1066,10 @@ test.describe("Share modal (#52)", () => {
     const words = await modal.locator(".verify-word .w").allTextContents();
     expect(words).toHaveLength(6);
 
-    // Token block carries the bs58 inbox address (43-44 chars); the
+    // Token block carries `name@address` (36 characters after the @); the
     // full share text (address + verify line) rides on `data-share-text`.
     const shareText = await modal.getAttribute("data-share-text");
-    expect(shareText).toMatch(/^[1-9A-HJ-NP-Za-km-z]{43,44}\nverify: /);
+    expect(shareText).toMatch(/^address1@[1-9A-HJ-NP-Za-km-z]{36}\nverify: /);
 
     // Copy button + close. mobile-chrome stacks columns and pre-login
     // background rows (id-rows, contact-rows, brand) intercept pointer
@@ -2954,10 +2954,9 @@ test.describe("Regression #158: contact modals mount inside inbox", () => {
     const shareModal = page.locator('[data-testid="fm-share-modal"]');
     await expect(shareModal).toBeVisible({ timeout: 5_000 });
 
-    // Share modal token block holds the bs58 inbox address (#249 — was
-    // `contact://<base64-json>` pre-PR; now ~44-char bs58 string).
-    await expect(shareModal.locator(".token-block")).toContainText(
-      /[1-9A-HJ-NP-Za-km-z]{43,44}/,
+    // The address "Add a contact" takes, not the v0.2.x one.
+    await expect(shareModal.locator(".token-block")).toHaveText(
+      /^address1@[1-9A-HJ-NP-Za-km-z]{36}$/,
     );
   });
 

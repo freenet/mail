@@ -170,11 +170,28 @@ impl Recipient {
     }
 }
 
+/// `text` without the `verify: six-words` line that Share copies after an
+/// address. A one-line field drops the line break of a paste, so the words can
+/// follow the address directly. They are for comparing by eye, not parsed.
+fn without_verify_words(text: &str) -> &str {
+    match text.rsplit_once("verify:") {
+        Some((before, words))
+            if words
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c == '-' || c.is_whitespace()) =>
+        {
+            before.trim_end()
+        }
+        _ => text,
+    }
+}
+
 /// Parse a recipient: a bare address, `name@address`, `fmail:name@address`,
-/// a legacy 44-character id, or an `fmail-invite-1:` invite. The name is the
-/// part before the LAST `@`, so a name cannot smuggle in a second address.
+/// a legacy 44-character id, or an `fmail-invite-1:` invite, each also with
+/// the verify line Share adds. The name is the part before the LAST `@`, so a
+/// name cannot smuggle in a second address.
 pub(crate) fn parse_recipient(text: &str) -> Result<Recipient, AddressError> {
-    let text = text.trim();
+    let text = without_verify_words(text.trim());
     if let Some(body) = strip_prefix_ci(text, INVITE_PREFIX) {
         let mut invite = decode_invite(body)?;
         // A label the invite carries is checked like any incoming label;
@@ -210,6 +227,13 @@ pub(crate) fn full_address(label: Option<&str>, addr: &[u8; 24]) -> String {
         Some(l) if !l.is_empty() => format!("{l}@{}", display(addr)),
         _ => display(addr),
     }
+}
+
+/// How one of the user's identities is given to others: `alias@address`, or
+/// the bare address when the alias is not a label others would accept.
+pub(crate) fn own_address(alias: &str, addr: &[u8; 24]) -> String {
+    let label = normalize_label(alias, false).ok().map(|l| l.0);
+    full_address(label.as_deref(), addr)
 }
 
 // ── Labels ──────────────────────────────────────────────────────────────────
@@ -456,6 +480,40 @@ mod tests {
                 .label(),
             Some("alice")
         );
+    }
+
+    /// What Share copies is taken whole, also by a one-line field, which drops
+    /// the line break of a paste.
+    #[test]
+    fn the_verify_line_share_adds_is_not_part_of_the_address() {
+        let addr = [0x5c; 24];
+        let shown = display(&addr);
+        let words = "verify: abandon-ability-able-about-above-absent";
+        for text in [
+            format!("alice@{shown}\n{words}"),
+            format!("alice@{shown}\r\n{words}\n"),
+            format!("alice@{shown}{words}"),
+            format!("alice@{shown} {words}"),
+        ] {
+            let parsed = parse_recipient(&text).unwrap();
+            assert_eq!(parsed.addr(), Some(addr), "{text}");
+            assert_eq!(parsed.label(), Some("alice"), "{text}");
+        }
+        // A v0.2.x card is still recognised as one, so the reason is right.
+        let old = "4".repeat(44);
+        assert!(matches!(
+            parse_recipient(&format!("{old}{words}")),
+            Ok(Recipient::Legacy { .. })
+        ));
+        // Only that line is dropped, never a name or a second address.
+        assert_eq!(
+            parse_recipient(&format!("verify:bob@{shown}"))
+                .unwrap()
+                .label(),
+            Some("verify:bob")
+        );
+        assert!(parse_recipient(&format!("alice@{shown} verify: {shown}")).is_err());
+        assert_eq!(parse_recipient(words), Err(AddressError::Empty));
     }
 
     /// The name is split off at the LAST `@`: a name holding an `@` is
