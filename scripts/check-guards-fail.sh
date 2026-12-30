@@ -443,6 +443,19 @@ dt "inbox v2: a page's Ghost Key proof counts only as the node holds it" "$D/inb
 dt "inbox v2: a page's invite use is checked before it counts" "$D/inbox_v2.rs" \
     '&& issued_here(me, m, cert, msg_sig)' '&& (issued_here(me, m, cert, msg_sig) || true)' \
     a_page_state_admission_is_checked_before_it_counts
+dt "inbox v2: an invite's use is published without a tombstone" "$D/inbox_v2.rs" \
+    'let needs_owner = !usage.is_empty()
+        || tombstones != o.tombstones' 'let needs_owner = tombstones != o.tombstones' \
+    an_invites_use_is_published_when_the_time_passes_its_message
+dt "inbox v2: an invite's use is due until the inbox shows it" "$D/inbox_v2.rs" \
+    'rec.usage_due.extend(&drained.usage);' 'rec.usage_due = drained.usage.clone();' \
+    an_invites_use_is_published_again_when_its_update_was_lost
+dt "inbox v2: an invite's use waits for the message it counts" "$D/inbox_v2.rs" \
+    'if !cut && !counted_twice {' 'if !cut {' \
+    an_invites_use_waits_for_the_message_it_counts_to_leave
+dt "inbox v2: a use the full usage set cuts is not signed" "$D/inbox_v2.rs" \
+    'if !cut && !counted_twice {' 'if !counted_twice {' \
+    a_use_the_full_usage_set_would_cut_is_not_signed_again
 dt "inbox v2: another pass id is held beside the first" "$D/inbox_v2.rs" \
     '            held.push(pass.clone());' '            held = vec![pass.clone()];' \
     a_reissued_pass_is_used_after_a_revoke_in_either_order

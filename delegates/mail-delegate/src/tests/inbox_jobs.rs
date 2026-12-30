@@ -2616,6 +2616,157 @@ fn a_takeover_signed_again_keeps_the_revocations_it_took_over() {
     );
 }
 
+/// Alice, Carol and an invite of Alice's for `max` messages that Carol holds.
+fn with_invite(max: u8) -> (World, Addr, Addr, w::B16) {
+    let mut world = World::new();
+    let a = world.identity("alice");
+    let c = world.identity("carol");
+    let invite = world.issue(&a, None, Some(max));
+    let id = invite.cert.pass_id;
+    hold(&mut world, &c, invite);
+    (world, a, c, id)
+}
+
+/// `from` writes to `to` as a client that never saw a usage entry would: with
+/// the pass, whatever its count. Says whether the contract let it in.
+fn send_unaware_of_usage(world: &mut World, from: &Addr, to: &Addr, text: &str) -> bool {
+    let real = world.inboxes[to].clone();
+    let mut unaware = world.state(to);
+    unaware.usage.clear();
+    world.inboxes.insert(*to, w::encode(&unaware));
+    let sealed = world.seal(from, to, text).expect("seal");
+    world.inboxes.insert(*to, real);
+    assert_eq!(sealed.admission, SendAdmission::Pass);
+    let delta = InboxDelta {
+        messages: [(
+            ByteArray::new(sealed.id.0),
+            w::decode(&sealed.message).unwrap(),
+        )]
+        .into(),
+        ..InboxDelta::default()
+    };
+    world.publish(to, &w::encode(&delta));
+    w::delivered(&world.state(to), &sealed.id.0)
+}
+
+fn used(world: &World, a: &Addr, pass_id: &w::B16) -> Option<u8> {
+    world.state(a).usage.get(pass_id).map(|u| u.used)
+}
+
+/// A message drained after its window needs no tombstone, since the time that
+/// goes out with it drops it, but its invite was used all the same: the count
+/// is published, so an invite for one message never admits a second.
+#[test]
+fn an_invites_use_is_published_when_the_time_passes_its_message() {
+    // Half a day on, the drain tombstones the message; three days on, not.
+    for (later, tombstones) in [(13 * 3600, 1), (3 * DAY + 13 * 3600, 0)] {
+        let (mut world, a, c, id) = with_invite(1);
+        assert!(world.send(&c, &a, "by invite").1);
+        world.advance(later);
+        settle(&mut world);
+        assert_eq!(texts(&world.inbound(&a)), ["by invite"]);
+        assert_eq!(world.state(&a).owner.tombstones.len(), tombstones);
+        assert_eq!(used(&world, &a, &id), Some(1), "{later} s later");
+        assert!(!send_unaware_of_usage(&mut world, &c, &a, "a second"));
+        // Published once: the next drain sees it and signs nothing more.
+        let next = world.update(&a, OwnerChange::Drain).unwrap();
+        assert_eq!(next.update, None);
+        assert!(world.record(&a).usage_due.is_empty());
+    }
+}
+
+/// The update that carried an invite's count is lost: the next one carries
+/// it again, though its message is drained and tombstoned already.
+#[test]
+fn an_invites_use_is_published_again_when_its_update_was_lost() {
+    for later in [3600, 3 * DAY + 13 * 3600] {
+        let (mut world, a, c, id) = with_invite(1);
+        assert!(world.send(&c, &a, "by invite").1);
+        world.advance(later);
+        let lost = world.update(&a, OwnerChange::AdvanceTime).unwrap();
+        let lost: InboxDelta = w::decode(&lost.update.unwrap()).unwrap();
+        assert_eq!(lost.usage[&id].used, 1);
+        assert_eq!(used(&world, &a, &id), None);
+        settle(&mut world);
+        assert!(world.state(&a).messages.is_empty());
+        assert_eq!(used(&world, &a, &id), Some(1), "{later} s later");
+        assert!(!send_unaware_of_usage(&mut world, &c, &a, "a second"));
+    }
+}
+
+/// A count waits while a message it counts is still in the inbox: published
+/// then, it would count that message twice, and the contract would drop
+/// another of the invite's that nobody has drained.
+#[test]
+fn an_invites_use_waits_for_the_message_it_counts_to_leave() {
+    let (mut world, a, c, id) = with_invite(2);
+    assert!(world.send(&c, &a, "first").1);
+    world.advance(3 * DAY + 13 * 3600);
+    // Stored and counted, but the update that drops it is lost.
+    world.update(&a, OwnerChange::AdvanceTime).unwrap();
+    assert!(world.send(&c, &a, "second").1);
+    assert_eq!(world.state(&a).messages.len(), 2);
+    // A run with no slice left for messages changes the owner record.
+    let state = world.state(&a);
+    let now = world.env.now.unwrap();
+    let mut s = crate::store::Space::new(&mut world.env, Origin([PROD; 32]));
+    let me = v2::me(&s, &a).unwrap();
+    let mut rng = v2::background_rng(&mut s, &me, "test", now, &[]);
+    let change = OwnerChange::Drain;
+    let (u, _) = v2::owner_update(&mut s, &me, &state, change, now, &mut rng, 0, true).unwrap();
+    assert_eq!(u.remaining, 2);
+    if let Some(delta) = u.update {
+        world.publish(&a, &delta);
+    }
+    assert_eq!(world.state(&a).messages.len(), 2, "none was dropped");
+    settle(&mut world);
+    assert_eq!(texts(&world.inbound(&a)), ["first", "second"]);
+    assert_eq!(used(&world, &a, &id), Some(2));
+}
+
+/// The contract keeps the `MAX_USAGE` smallest pass ids: a count it would cut
+/// is not signed over and over.
+#[test]
+fn a_use_the_full_usage_set_would_cut_is_not_signed_again() {
+    assert_eq!(w::MAX_USAGE, Rules::V1.usage);
+    let (mut world, a, c, id) = with_invite(1);
+    assert!(world.send(&c, &a, "by invite").1);
+    world.update(&a, OwnerChange::Drain).unwrap();
+    settle(&mut world);
+    assert_eq!(used(&world, &a, &id), Some(1));
+    let entry = world.state(&a).usage[&id].clone();
+    // The network's state with the set full of other passes, all below `id`
+    // or one of them above it, and `id` itself not seen.
+    for (above, signs) in [(false, false), (true, true)] {
+        let mut world = world.clone();
+        let mut st = world.state(&a);
+        st.usage.clear();
+        for n in 0..w::MAX_USAGE as u32 {
+            let mut other = [0; 16];
+            other[12..].copy_from_slice(&n.to_be_bytes());
+            if above && n == 0 {
+                other = [0xff; 16];
+            }
+            let pass_id = ByteArray::new(other);
+            st.usage.insert(
+                pass_id,
+                w::PassUsage {
+                    pass_id,
+                    ..entry.clone()
+                },
+            );
+        }
+        world.inboxes.insert(a, w::encode(&st));
+        let mut s = crate::store::Space::new(&mut world.env, Origin([PROD; 32]));
+        let (generation, mut rec) = v2::record(&s, &a).unwrap();
+        rec.usage_due.insert(id);
+        let at = v2::item(freenet_mail_protocol::ItemKind::InboxV2, &a, &[]);
+        v2::save(&mut s, at, &rec, generation).unwrap();
+        let u = world.update(&a, OwnerChange::Drain).unwrap();
+        assert_eq!(u.update.is_some(), signs, "one above: {above}");
+    }
+}
+
 /// Decision 25, a higher version: another node signed past this one. The
 /// delegate notes it before its own drain signs past it, so a background
 /// drain that runs first (every tab closed) does not hide it, and a later
