@@ -208,6 +208,9 @@ test("a v0.2.7 identity and its archive arrive from the frozen delegates", async
 
     // Writing to him by name looks for his v2 inbox, as a release does: this
     // build has no v0.2.x send path. He has not updated, so there is none.
+    // The contacts list is a page of Settings, which covers the Compose button.
+    await app.locator('[data-testid="fm-settings-back"]').click();
+    await expect(app.locator('[data-testid="fm-settings"]')).toHaveCount(0);
     if (await burger.isVisible().catch(() => false)) await burger.click();
     await app.locator('[data-testid="fm-compose-btn"]').click();
     await sheet.locator('input[placeholder="alias or address"]').fill("bob");
