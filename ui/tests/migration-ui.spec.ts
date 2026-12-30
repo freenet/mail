@@ -119,7 +119,7 @@ test("a migrated identity is confirmed before it is shared", async ({ page }) =>
 });
 
 // An identity nobody has confirmed does not send. The prompt shows, nothing
-// leaves (no Sent toast, nothing in Sent), and confirming sends exactly once.
+// leaves (no toast of a send, nothing in Sent), and confirming sends exactly once.
 // Deleting the early return in the send handler fails this test.
 test("a migrated identity cannot send until it is confirmed, and confirming sends", async ({
   page,
@@ -143,13 +143,13 @@ test("a migrated identity cannot send until it is confirmed, and confirming send
   await expect(prompt).toContainText("Confirm this identity is yours");
   // Long enough for a send that was not held to show its toast.
   await page.waitForTimeout(1_500);
-  const sent = page.locator(`[data-testid="${TID.fmToast}"]`).filter({ hasText: "Sent" });
+  const sent = page.locator(`[data-testid="${TID.fmToast}"]`).filter({ hasText: /Sending|Delivered/ });
   await expect(sent).toHaveCount(0);
   await expect(sheet).toBeVisible();
 
   await testid(page, TID.fmConfirmIdentitySubmit).click();
   await expect(prompt).toHaveCount(0);
-  await expect(sent).toHaveCount(1, { timeout: 5_000 });
+  await expect(sent.filter({ hasText: "Delivered" })).toHaveCount(1, { timeout: 30_000 });
   if (await burger.isVisible().catch(() => false)) await burger.click();
   await page.locator('[data-testid="fm-folder-sent"]').click();
   await expect(testid(page, TID.fmSentCard)).toHaveCount(1);

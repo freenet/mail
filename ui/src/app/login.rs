@@ -256,18 +256,6 @@ impl Identity {
         MlDsaVerifyingKey::<MlDsa65>::decode(&encoded)
     }
 
-    /// Reverse-lookup: find the alias whose ML-KEM encapsulation key matches.
-    #[cfg(feature = "example-data")]
-    pub(crate) fn alias_for_encaps_key(ek_bytes: &[u8]) -> Option<Rc<str>> {
-        ALIASES.with(|aliases| {
-            let aliases = &*aliases.borrow();
-            aliases
-                .iter()
-                .find(|a| a.ek_bytes == ek_bytes)
-                .map(|a| a.alias.clone())
-        })
-    }
-
     /// Register an identity in the shared `ALIASES` store.
     /// Used by `example-data` mode to seed the identity list without
     /// going through the real delegate flow.

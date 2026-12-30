@@ -1,5 +1,5 @@
-//! v2 contacts: added by address or invite, with their passes shown plainly,
-//! revoked, and invites made.
+//! Contacts: added by address or invite, or carried over from v0.2.x, with
+//! their passes shown plainly, revoked, and invites made.
 //!
 //! A contact is its address, kept in the address book with the keys its
 //! inbox publishes. Which passes exist is the delegate's: the passes this
@@ -26,7 +26,7 @@ use crate::app::address_book::{self, Contact};
 use crate::app::contact_store;
 use crate::mail_delegate::{call, ops, unexpected};
 
-/// Bumped when anything shown about v2 contacts changes.
+/// Bumped when anything shown about contacts changes.
 pub(crate) static GEN: GlobalSignal<u64> = Signal::global(|| 0);
 
 fn bump() {
@@ -63,13 +63,30 @@ pub(crate) struct Resolved {
 /// key must hash to the address. The delegate checks the signatures again
 /// before it seals anything to it.
 pub(crate) async fn resolve(addr: Addr) -> Result<Resolved, String> {
-    let bytes = match net::get(&addr, follows(&addr)).await? {
-        Got::State(s) => s,
-        Got::Missing => {
-            return Err("there is no inbox at this address on the network (yet)".into());
+    find(addr).await?.ok_or_else(|| no_inbox(&addr))
+}
+
+/// [`resolve`], with `None` for an address that has no inbox.
+async fn find(addr: Addr) -> Result<Option<Resolved>, String> {
+    match net::get(&addr, follows(&addr)).await? {
+        Got::State(bytes) => resolved_from(addr, bytes).map(Some),
+        Got::Missing => Ok(None),
+    }
+}
+
+const NO_INBOX: &str = "there is no inbox at this address on the network (yet)";
+
+/// Why mail to `addr`, which has no inbox, cannot be sent. A contact the page
+/// never saw a new address of (no `V2Notes`) most likely came from v0.2.x:
+/// their inbox is made when they update.
+pub(crate) fn no_inbox(addr: &Addr) -> String {
+    match by_addr(addr) {
+        Some(c) if contact_store::v2_notes(&c.ml_dsa_vk_bytes).is_none() => {
+            "no inbox was found for them. They may need to update Mail before you can write to them."
+                .into()
         }
-    };
-    resolved_from(addr, bytes)
+        _ => NO_INBOX.into(),
+    }
 }
 
 pub(crate) fn resolved_from(addr: Addr, bytes: Vec<u8>) -> Result<Resolved, String> {
@@ -99,31 +116,25 @@ pub(crate) fn follows(addr: &Addr) -> bool {
     net::is_own(addr) || by_addr(addr).is_some()
 }
 
-/// Whether `contact` is reached through its v2 inbox.
-pub(crate) fn is_v2(contact: &Contact) -> bool {
-    contact_store::v2_notes(&contact.ml_dsa_vk_bytes).is_some()
-}
-
-/// The v2 contacts, with their addresses.
+/// Every contact, by name, with its address. The address follows from the
+/// contact's key, so a contact carried over from v0.2.x has one too, whether
+/// or not it has an inbox there yet.
 pub(crate) fn all() -> Vec<(Contact, Addr)> {
-    let mut out: Vec<(Contact, Addr)> = address_book::all_contacts()
+    address_book::all_contacts()
         .into_iter()
-        .filter(is_v2)
         .map(|c| {
             let a = address_of(&c.ml_dsa_vk_bytes);
             (c, a)
         })
-        .collect();
-    out.sort_by(|a, b| a.0.local_alias.cmp(&b.0.local_alias));
-    out
+        .collect()
 }
 
 pub(crate) fn by_addr(addr: &Addr) -> Option<Contact> {
     all().into_iter().find(|(_, a)| a == addr).map(|(c, _)| c)
 }
 
-/// (petname, address) of every contact, v1 or v2, and of the user's own
-/// identities, for the label checks: a name can be mistaken for any of them.
+/// (petname, address) of every contact and of the user's own identities, for
+/// the label checks: a name can be mistaken for any of them.
 pub(crate) fn petnames() -> Vec<(String, [u8; 24])> {
     address_book::all_contacts()
         .into_iter()
@@ -143,23 +154,91 @@ pub(crate) fn is_invite(text: &str) -> bool {
     )
 }
 
-/// The v2 address a To field names: an address in any accepted form, or a
-/// v2 contact's name.
+/// The v2 address a To field names: an address in any accepted form, or the
+/// address of whoever the address book has under that name (or that old
+/// 44-character address): a contact, or one of the user's own identities.
 pub(crate) fn recipient_addr(text: &str) -> Option<Addr> {
+    recipient_addr_in(super::V1_SEND, text)
+}
+
+fn recipient_addr_in(v1_send: bool, text: &str) -> Option<Addr> {
     let text = text.trim();
-    if text.is_empty() {
+    match address::parse_recipient(text) {
+        Ok(Recipient::Invite(_)) => return None,
+        Ok(r) => {
+            if let Some(a) = r.addr() {
+                return Some(Addr(a));
+            }
+        }
+        Err(_) => {}
+    }
+    let named = address_book::lookup(text).or_else(|| address_book::lookup_by_bs58(text))?;
+    // The tests' v1 sender: only who was added by a new address goes by v2.
+    if v1_send && contact_store::v2_notes(&named.ml_dsa_vk_bytes).is_none() {
         return None;
     }
-    if let Ok(r) = address::parse_recipient(text) {
-        if matches!(r, Recipient::Invite(_)) {
-            return None;
-        }
-        return r.addr().map(Addr);
+    Some(address_of(&named.ml_dsa_vk_bytes))
+}
+
+/// The name to show for the recipient `typed` names, at `addr`, and what to
+/// warn about.
+pub(crate) fn recipient_name(typed: &str, addr: &Addr) -> (String, Vec<address::LabelWarning>) {
+    let typed = typed.trim();
+    let named = address_book::lookup(typed).or_else(|| address_book::lookup_by_bs58(typed));
+    if let Some(own) = named.filter(|r| r.is_own && address_of(&r.ml_dsa_vk_bytes) == *addr) {
+        return (own.local_alias.to_string(), Vec::new());
     }
-    all()
-        .into_iter()
-        .find(|(c, _)| &*c.local_alias == text)
-        .map(|(_, a)| a)
+    let label = address::parse_recipient(typed)
+        .ok()
+        .and_then(|r| r.label().map(str::to_string));
+    sender_name(addr, label.as_deref())
+}
+
+/// Whether `text` is a v0.2.x inbox address, which does not say what the new
+/// one is.
+pub(crate) fn is_old_address(text: &str) -> bool {
+    matches!(address::parse_recipient(text), Ok(Recipient::Legacy { .. }))
+}
+
+pub(crate) const OLD_ADDRESS: &str =
+    "This is an old (v0.2) address. Ask them for their new address.";
+
+/// Which way Compose sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    /// To the v2 inbox at this address.
+    V2(Addr),
+    /// The v0.2.x way, only in a build with `v1-transition` ([`super::V1_SEND`]).
+    V1,
+}
+
+/// Where mail to `typed` goes; `chosen` and `ambiguous` are what the sheet
+/// recorded, as in [`address_book::resolve_for_send`]. An error is what to
+/// tell the user.
+pub(crate) fn route(typed: &str, chosen: Option<&str>, ambiguous: bool) -> Result<Route, String> {
+    route_in(super::V1_SEND, typed, chosen, ambiguous)
+}
+
+fn route_in(
+    v1_send: bool,
+    typed: &str,
+    chosen: Option<&str>,
+    ambiguous: bool,
+) -> Result<Route, String> {
+    let typed = typed.trim();
+    if let Some(addr) = recipient_addr_in(v1_send, typed) {
+        return Ok(Route::V2(addr));
+    }
+    if v1_send {
+        return Ok(Route::V1);
+    }
+    if chosen.is_none() && is_old_address(typed) {
+        return Err(OLD_ADDRESS.into());
+    }
+    // The field names nobody, but the sheet may have recorded who it was for
+    // (a contact renamed since).
+    address_book::resolve_for_send(typed, chosen, ambiguous)
+        .map(|r| Route::V2(address_of(&r.ml_dsa_vk_bytes)))
 }
 
 /// What adding a contact did.
@@ -179,11 +258,7 @@ pub(crate) async fn add(identity: Addr, input: &str, petname: &str) -> Result<Ad
     let recipient = address::parse_recipient(input).map_err(|e| e.to_string())?;
     let addr = match &recipient {
         Recipient::Legacy { .. } => {
-            return Err(
-                "this is an old (v0.2) address. Old contacts move over in a later \
-                        update; ask them for their new address meanwhile"
-                    .into(),
-            );
+            return Err(OLD_ADDRESS.into());
         }
         r => Addr(r.addr().expect("a v2 recipient")),
     };
@@ -199,7 +274,7 @@ pub(crate) async fn add(identity: Addr, input: &str, petname: &str) -> Result<Ad
                 .0,
         ),
     };
-    let resolved = resolve(addr).await?;
+    let resolved = find(addr).await?.ok_or(NO_INBOX)?;
     if let Recipient::Invite(invite) = &recipient {
         // Checked here, against the inbox just read: the delegate checks it
         // only when its node already holds that inbox.
@@ -215,6 +290,13 @@ pub(crate) async fn add(identity: Addr, input: &str, petname: &str) -> Result<Ad
             Err(e) => return Err(format!("the invite could not be kept: {e}")),
         }
     }
+    // A contact already in the address book (the address is the key, however
+    // it was added) is kept as it is, under the name it has.
+    let existing = address_book::contact_by_vk(&resolved.vk);
+    let petname = existing
+        .as_ref()
+        .map(|c| c.local_alias.to_string())
+        .or(petname);
     let (name, warnings) =
         address::name_for(&addr.0, petname.as_deref(), label.as_deref(), &petnames());
     let invite = matches!(recipient, Recipient::Invite(_));
@@ -235,13 +317,6 @@ pub(crate) async fn add(identity: Addr, input: &str, petname: &str) -> Result<Ad
     if matches!(recipient, Recipient::Invite(_)) && !notes.invited.contains(&identity.0) {
         notes.invited.push(identity.0);
     }
-    // A contact already in the address book (v1 or v2: the address is the
-    // key either way) is kept as it is, under the name it has, now reached
-    // through its v2 inbox.
-    let existing = address_book::contact_by_vk(&resolved.vk);
-    let name = existing
-        .as_ref()
-        .map_or(name, |c| c.local_alias.to_string());
     let contact = match existing.clone() {
         Some(existing) => existing,
         None => Contact {
@@ -259,8 +334,7 @@ pub(crate) async fn add(identity: Addr, input: &str, petname: &str) -> Result<Ad
     if existing.is_none() {
         address_book::insert_contact(contact.clone())?;
     }
-    // Only once it is in the address book: a refused insert leaves no notes
-    // that would make it look like a v2 contact.
+    // Only once it is in the address book: a refused insert leaves no notes.
     contact_store::set_v2_notes(&resolved.vk, notes);
     // Stored before reporting success, so "added" means it is kept.
     contact_store::save(&contact)
@@ -278,8 +352,8 @@ pub(crate) async fn add(identity: Addr, input: &str, petname: &str) -> Result<Ad
     })
 }
 
-/// "Add to address book" on a v2 message's sender: `identity` adds them as a
-/// v2 contact (never a v1 one), so a reply by name goes to their v2 inbox.
+/// "Add to address book" on a v2 message's sender: `identity` adds them by
+/// their address, so a reply by name goes to their v2 inbox.
 /// `name` is the name the row showed; one that is not a valid petname is not
 /// used, and the address names them.
 pub(crate) async fn add_sender(
@@ -514,7 +588,7 @@ pub(crate) async fn create_invite(
     }
 }
 
-/// The issuer's view of every v2 contact for `identity`: name, address,
+/// The issuer's view of every contact for `identity`: name, address,
 /// what is held and what was issued. Read by the contacts screen.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Row {
@@ -557,6 +631,58 @@ pub(crate) fn sender_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without the tests' v1 sender nothing typed is ever sent the v0.2.x way.
+    #[test]
+    fn only_the_v1_sender_routes_the_v0_2_way() {
+        let name = "route-carried";
+        let vk = vec![0xd7; 1952];
+        address_book::insert_contact(Contact {
+            local_alias: name.into(),
+            suggested_alias: None,
+            description: String::new(),
+            ml_dsa_vk_bytes: vk.clone(),
+            ml_kem_ek_bytes: vec![0xd7; 1184],
+            required_tier: freenet_mail_wire_v1::aft::Tier::Day1,
+            max_age_secs: 0,
+            verified: false,
+            inbox_wasm_hash: None,
+        })
+        .unwrap();
+        let to = address_of(&vk);
+        let old = "4".repeat(44);
+        // The old address of someone in the address book says who they are.
+        let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&[0xd8; 32].into());
+        let known = ml_dsa::signature::Keypair::verifying_key(&sk);
+        let known_vk = known.encode().to_vec();
+        address_book::insert_contact(Contact {
+            local_alias: "route-known".into(),
+            ml_dsa_vk_bytes: known_vk.clone(),
+            ..address_book::contact_by_vk(&vk).unwrap()
+        })
+        .unwrap();
+        let known_old = crate::inbox::inbox_key_for(&known).unwrap().id().encode();
+        assert_eq!(
+            route_in(false, &known_old, None, false),
+            Ok(Route::V2(address_of(&known_vk)))
+        );
+        assert_eq!(route_in(false, name, None, false), Ok(Route::V2(to)));
+        assert_eq!(
+            route_in(false, &old, None, false),
+            Err(OLD_ADDRESS.to_string())
+        );
+        assert!(route_in(false, "route-nobody", None, false).is_err());
+        assert!(route_in(false, "", None, false).is_err());
+
+        assert_eq!(route_in(true, name, None, false), Ok(Route::V1));
+        assert_eq!(
+            route_in(true, &address::display(&to.0), None, false),
+            Ok(Route::V2(to))
+        );
+        // Once added by the new address, v2 in every build.
+        contact_store::set_v2_notes(&vk, Default::default());
+        assert_eq!(route_in(true, name, None, false), Ok(Route::V2(to)));
+    }
 
     fn entry(contact: [u8; 24], revoked: bool, expiry: u64) -> LedgerView {
         LedgerView {

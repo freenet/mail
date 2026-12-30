@@ -28,6 +28,21 @@ pub(crate) const CODE: &[u8] = include_bytes!("../../../published-contract/candi
 pub(crate) const CODE_HASH: &str =
     include_str!("../../../published-contract/candidate/inbox_v2_code_hash");
 
+/// Whether Compose still sends the v0.2.x way to a recipient whose new
+/// address the page was never given. Only the real-node tests' builds do (the
+/// `v1-transition` feature): they need v0.2.x mail to prove its import. That
+/// way asks the delegate for `V1AftParams`, which a release delegate refuses.
+pub(crate) const V1_SEND: bool = cfg!(all(feature = "v1-transition", feature = "use-node"));
+
+/// In the WASM only of a build that sends the v0.2.x way: the release check
+/// refuses it.
+#[cfg(feature = "v1-transition")]
+pub(crate) const V1_SEND_MARKER: &str = if cfg!(feature = "v1-transition") {
+    "freenet-mail:v1-send-built-in"
+} else {
+    ""
+};
+
 /// The Ghost Key master inbox parameters name. Production inboxes name the
 /// Freenet master; a test network names its own, which gives it separate
 /// contracts (the `test-ghost-master` feature: the fixture's master, whose

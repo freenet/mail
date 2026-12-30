@@ -1735,6 +1735,13 @@ guard "a publish refuses the probe" "$STAGE/scripts/check-release-scrub.sh" \
 guard "the probe is allowed only where the background proof says so" "$STAGE/scripts/check-release-scrub.sh" \
     '[ "$ABSENT" -eq 1 ] && [ "${FREENET_E2E_PROBE_ISO:-}" = "1" ]' '[ "$ABSENT" -eq 1 ]' \
     "not ok - a test publish refuses a build with the probe" scrub_release_tests
+guard "a release refuses a build that sends the v0.2.x way" "$STAGE/scripts/check-release-scrub.sh" \
+    'if [ "$v1_send" -eq 1 ]; then exit 1; fi' '' \
+    "not ok - a production build that sends the v0.2.x way is refused" scrub_release_tests
+guard "only the feature sends the v0.2.x way" "$STAGE/ui/src/v2/mod.rs" \
+    'pub(crate) const V1_SEND: bool = cfg!(all(feature = "v1-transition", feature = "use-node"));' \
+    'pub(crate) const V1_SEND: bool = cfg!(feature = "use-node");' \
+    "not ok - the v0.2.x send marker is not chosen by the feature and logged under it" scrub_release_tests
 guard "the freeze override needs the test flag" "$STAGE/scripts/check-release-freeze.sh" \
     'if [ "${RELEASE_FREEZE_TEST:-}" = "1" ]; then' 'if true; then' \
     "not ok - RELEASE_FREEZE_FILE without the test flag does not lift the freeze" freeze_tests

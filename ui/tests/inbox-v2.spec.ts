@@ -4,8 +4,9 @@
  * page can reach without a node, and the warning that an identity is active
  * on another node. The mail delegate is the real one, run in the page; the
  * inboxes are the page's model of the contract. Both identities live in one
- * page, so they are each other's own identities, never contacts: contact
- * rows, passes and revocation between two people are proven on real nodes
+ * page, so they are each other's own identities, never contacts (the one
+ * contact, alice-example, is seeded as one carried over from v0.2.x, with no
+ * inbox): passes and revocation between two people are proven on real nodes
  * (inbox-v2-live.spec.ts) and against the delegate in `ui/src/v2/flows.rs`.
  *
  *   cd ui && dx serve --port 8092 --features example-data,no-sync --no-default-features
@@ -211,6 +212,61 @@ test.describe("Inbox v2 (offline)", () => {
       "looks like your contact",
     );
     await page.locator(".sheet-x").click();
+    expect(errors).toEqual([]);
+  });
+
+  test("writing by name: to an own identity, and to a contact from v0.2.x with no new inbox", async ({
+    page,
+  }) => {
+    const errors = watchConsole(page);
+    await page.goto("/");
+    await waitForApp(page);
+    await selectIdentity(page, "address1");
+
+    let sheet = await compose(page, "address2", "by name");
+    await expect(sheet.locator(tid(TID.fmV2RecipientNote))).toBeVisible({ timeout: 30_000 });
+    let outcome = await clickSend(page);
+    await expect(outcome).toHaveAttribute("data-delivered", "true");
+    await expect(outcome).toContainText("address2");
+
+    // The contact is in the one list of contacts, though no new address of
+    // theirs was ever given.
+    await openAddressSettings(page);
+    await expect(
+      page.locator(tid(TID.fmV2ContactRow), { hasText: "alice-example" }),
+    ).toBeVisible({ timeout: 30_000 });
+    await closeSettings(page);
+
+    // Compose says what is wrong before Send, and Send says it again.
+    sheet = await compose(page, "alice-example", "too early");
+    await expect(sheet.locator(tid(TID.fmV2RecipientNote))).toContainText("need to update Mail", {
+      timeout: 30_000,
+    });
+    outcome = await clickSend(page);
+    await expect(outcome).toHaveAttribute("data-delivered", "false");
+    await expect(outcome).toContainText("need to update Mail");
+
+    // An old address of nobody known: Compose says what to ask for, and Send
+    // keeps the sheet.
+    sheet = await compose(page, "4".repeat(44), "old address");
+    const hint = sheet.locator(tid(TID.fmComposeRecipientHint));
+    await expect(hint).toContainText("Ask them for their new address");
+    await page.locator(tid(TID.fmSend)).click();
+    await expect(
+      page.locator(tid(TID.fmToast), { hasText: "Ask them for their new address" }),
+    ).toBeVisible();
+    await expect(sheet).toBeVisible();
+    // A refused recipient is logged as an error: that one line and no other.
+    expect(errors.splice(0)).toEqual([
+      expect.stringContaining("Ask them for their new address"),
+    ]);
+    await page.locator(".sheet-x").click();
+
+    await switchTo(page, "address2");
+    await openAddressSettings(page);
+    await expect(
+      page.locator(tid(TID.fmV2QueueRow), { hasText: "by name" }),
+    ).toBeVisible({ timeout: 30_000 });
     expect(errors).toEqual([]);
   });
 
