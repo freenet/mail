@@ -1,17 +1,20 @@
 import {
   test,
   expect,
-  type Browser,
   type BrowserContext,
   type FrameLocator,
   type Page,
-  type TestInfo,
 } from "@playwright/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { APP_NAME } from "./app-name";
+import { attachEvidence, recordEvidence } from "./live-harness";
 
 // Live-node E2E spec.
+//
+// Only for what needs the v0.2.x way of sending: it cannot run once the UI
+// embeds a release's delegate. What does not need it is in
+// `live-state.spec.ts`.
 //
 // Drives the production `use-node` webapp through the AFT permission
 // flow against the isolated 2-node Freenet network spun up by
@@ -94,100 +97,6 @@ const ALIAS_T10_BOB = "bob10";
 // already cached this inbox from an earlier test (which would mask the
 // subscribe-before-get bug — the contract would already be locally held).
 const ALIAS_T11_BOB = "bob11";
-type Evidence = {
-  newContext: Browser["newContext"];
-  contexts: BrowserContext[];
-  lines: string[];
-  // Taken when a context closes: tests close theirs in `finally`, before
-  // `afterEach` can look at a page. Written out only if the test failed.
-  snapshots: { name: string; body: string | Buffer; contentType: string }[];
-};
-const EVIDENCE = new WeakMap<Browser, Evidence>();
-
-async function snapshotPages(ctx: BrowserContext, label: string, ev: Evidence) {
-  for (const [j, page] of ctx.pages().entries()) {
-    if (page.isClosed()) continue;
-    const name = `${label}-page${j}`;
-    const shot = await page.screenshot({ fullPage: true }).catch(() => null);
-    if (shot) ev.snapshots.push({ name: `${name}.png`, body: shot, contentType: "image/png" });
-    const app = await page
-      .$("iframe#app")
-      .then((el) => el?.contentFrame() ?? null)
-      .catch(() => null);
-    const html = await (app ?? page.mainFrame()).content().catch(() => null);
-    if (html) ev.snapshots.push({ name: `${name}.html`, body: html, contentType: "text/html" });
-  }
-}
-
-function watchContext(ctx: BrowserContext, ev: Evidence) {
-  const label = `ctx${ev.contexts.length}`;
-  ev.contexts.push(ctx);
-  const close = ctx.close.bind(ctx);
-  ctx.close = async (options) => {
-    await snapshotPages(ctx, label, ev);
-    return close(options);
-  };
-  const watchPage = (p: Page) => {
-    p.on("console", (m) =>
-      ev.lines.push(`[${label}:${m.type()}] ${m.text()}`),
-    );
-    p.on("pageerror", (e) => ev.lines.push(`[${label}:pageerror] ${e.message}`));
-    // A page that restarts mid-test loses its in-memory state; these say why.
-    p.on("framenavigated", (f) =>
-      ev.lines.push(
-        `[${label}:navigated] ${f === p.mainFrame() ? "top" : "frame"} ${f.url()}`,
-      ),
-    );
-    p.on("crash", () => ev.lines.push(`[${label}:crash]`));
-    // A dialog listener turns off Playwright's own handling, so do what it
-    // does: let a leave-page prompt through and dismiss anything else.
-    p.on("dialog", (d) => {
-      ev.lines.push(`[${label}:dialog] ${d.type()} ${d.message()}`);
-      void (d.type() === "beforeunload" ? d.accept() : d.dismiss()).catch(() => {});
-    });
-    p.on("close", () => ev.lines.push(`[${label}:close]`));
-  };
-  ctx.pages().forEach(watchPage);
-  ctx.on("page", watchPage);
-}
-
-async function recordEvidence(browser: Browser, context: BrowserContext) {
-  const ev: Evidence = {
-    newContext: browser.newContext.bind(browser),
-    contexts: [],
-    lines: [],
-    snapshots: [],
-  };
-  EVIDENCE.set(browser, ev);
-  watchContext(context, ev);
-  browser.newContext = async (options) => {
-    const ctx = await ev.newContext(options);
-    watchContext(ctx, ev);
-    return ctx;
-  };
-}
-
-async function attachEvidence(browser: Browser, testInfo: TestInfo) {
-  const ev = EVIDENCE.get(browser);
-  if (!ev) return;
-  browser.newContext = ev.newContext;
-  EVIDENCE.delete(browser);
-  if (testInfo.status === testInfo.expectedStatus) return;
-  // Written as files: test-results/ is uploaded, and an attachment with only
-  // a body is kept by a reporter, which CI does not upload.
-  const keep = async (name: string, body: string | Buffer, contentType: string) => {
-    const file = testInfo.outputPath(name);
-    fs.writeFileSync(file, body);
-    await testInfo.attach(name, { path: file, contentType });
-  };
-  for (const [i, ctx] of ev.contexts.entries()) {
-    await snapshotPages(ctx, `ctx${i}`, ev);
-  }
-  for (const snap of ev.snapshots) await keep(snap.name, snap.body, snap.contentType);
-  await keep("console.txt", ev.lines.join("\n"), "text/plain");
-  console.log(`── console of failed test "${testInfo.title}" ──`);
-  for (const line of ev.lines) console.log(line);
-}
 
 test.describe("Live node E2E", () => {
   test.skip(
@@ -2327,425 +2236,6 @@ test.describe("Live node E2E", () => {
       }
     },
   );
-
-  test("two tabs changing different settings keep both (compare-and-swap merge)", async ({
-    browser,
-  }) => {
-    // Settings live in the mail delegate on the node, shared by every tab.
-    // Each tab writes only the fields it changed, over compare-and-swap, so
-    // a tab holding an older copy must not undo another tab's change.
-    const stopPump = startPermissionPump();
-    const ctx = await browser.newContext();
-    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
-    const alias = `settab${run}`;
-    const openSettingsScreen = async (
-      page: import("@playwright/test").Page,
-      screen: string,
-    ) => {
-      const app = page.frameLocator("iframe#app");
-      await expect(app.locator(".brand-name").first()).toContainText(APP_NAME, {
-        timeout: 60_000,
-      });
-      await app
-        .locator(
-          `[data-testid="fm-id-row"][data-alias="${alias}"] [data-testid="fm-id-open"]`,
-        )
-        .first()
-        .click();
-      await app.locator('[data-testid="fm-settings-btn"]').click();
-      await app
-        .locator(`[data-testid="fm-settings-nav-item"][data-screen="${screen}"]`)
-        .click();
-      return app;
-    };
-    try {
-      const tabA = await ctx.newPage();
-      await tabA.goto("");
-      await createIdentity(tabA, alias);
-      // Tab B loads now, so its copy of the settings predates tab A's change.
-      const tabB = await ctx.newPage();
-      await tabB.goto("");
-      const appB = await openSettingsScreen(tabB, "appearance");
-      const appA = await openSettingsScreen(tabA, "inbox");
-
-      await appA.locator('[data-testid="fm-thread-view-select"]').selectOption("compact");
-      await appB
-        .locator(".fm-row-set", { hasText: "Color theme" })
-        .locator("select")
-        .selectOption("dark");
-
-      // A fresh tab must see both changes. A write that replaced the whole
-      // record would leave one of them missing for good.
-      const tabC = await ctx.newPage();
-      await expect
-        .poll(
-          async () => {
-            await tabC.goto("");
-            const inbox = await openSettingsScreen(tabC, "inbox");
-            // The stored settings load just after the identities appear, so
-            // give each value time to settle before reading it.
-            const viewSelect = inbox.locator('[data-testid="fm-thread-view-select"]');
-            await expect(viewSelect).toHaveValue("compact", { timeout: 15_000 }).catch(() => {});
-            const view = await viewSelect.inputValue();
-            await inbox
-              .locator('[data-testid="fm-settings-nav-item"][data-screen="appearance"]')
-              .click();
-            const themeSelect = inbox
-              .locator(".fm-row-set", { hasText: "Color theme" })
-              .locator("select");
-            await expect(themeSelect).toHaveValue("dark", { timeout: 15_000 }).catch(() => {});
-            const theme = await themeSelect.inputValue();
-            return `${view}/${theme}`;
-          },
-          { timeout: 90_000, intervals: [1_000] },
-        )
-        .toBe("compact/dark");
-    } finally {
-      await ctx.close().catch(() => {});
-      stopPump();
-    }
-  });
-
-  test("a renamed identity's draft and settings persist across reload", async ({
-    browser,
-  }) => {
-    // Local state is stored under the identity's address, not its alias.
-    // Writes made under the NEW alias after a rename must reach the same
-    // identity's items and come back after a reload (a lookup by the old
-    // alias failed every such write with "no identity").
-    const stopPump = startPermissionPump();
-    const ctx = await browser.newContext();
-    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
-    const before = `rnold${run}`;
-    const after = `rnnew${run}`;
-    const subject = `renamed draft ${run}`;
-    try {
-      const page = await ctx.newPage();
-      await page.goto("");
-      await createIdentity(page, before);
-      const app = page.frameLocator("iframe#app");
-
-      // Rename.
-      await app
-        .locator(`[data-testid="fm-id-row"][data-alias="${before}"] [data-testid="fm-id-rename"]`)
-        .click();
-      await app.locator('[data-testid="fm-rename-input"]').fill(after);
-      await app.locator('[data-testid="fm-rename-submit"]').click();
-      await expect(
-        app.locator(`[data-testid="fm-id-row"][data-alias="${after}"]`),
-        "the row shows the new alias",
-      ).toBeVisible({ timeout: 30_000 });
-
-      // Under the new alias: save a draft, and change a setting.
-      await app
-        .locator(`[data-testid="fm-id-row"][data-alias="${after}"] [data-testid="fm-id-open"]`)
-        .first()
-        .click();
-      await app.locator('[data-testid="fm-compose-btn"]').click();
-      const sheet = app.locator('[data-testid="fm-compose-sheet"]');
-      await sheet.locator('input[placeholder="alias or address"]').fill(after);
-      await sheet.locator('input[placeholder="subject"]').fill(subject);
-      await sheet.locator("textarea.sheet-textarea").fill("written after the rename");
-      // Wait until the delegate has acknowledged the debounced autosave of
-      // what is on screen before closing.
-      await expect(sheet, "the draft is stored").toHaveAttribute("data-autosave", "saved", {
-        timeout: 30_000,
-      });
-      await sheet.locator(".sheet-x").click();
-      await expect(sheet).toHaveCount(0);
-      await app.locator('[data-testid="fm-settings-btn"]').click();
-      await app
-        .locator('[data-testid="fm-settings-nav-item"][data-screen="inbox"]')
-        .click();
-      await app.locator('[data-testid="fm-thread-view-select"]').selectOption("compact");
-
-      // After a reload both are still there, under the renamed identity.
-      await expect
-        .poll(
-          async () => {
-            await page.reload();
-            const fresh = page.frameLocator("iframe#app");
-            await expect(fresh.locator(".brand-name").first()).toContainText(APP_NAME, {
-              timeout: 60_000,
-            });
-            await fresh
-              .locator(`[data-testid="fm-id-row"][data-alias="${after}"] [data-testid="fm-id-open"]`)
-              .first()
-              .click();
-            // Local state loads just after the identities appear.
-            await fresh.locator('[data-testid="fm-folder-drafts"]').click();
-            const card = fresh.locator('[data-testid="fm-draft-card"]', { hasText: subject });
-            await expect(card).toBeVisible({ timeout: 15_000 }).catch(() => {});
-            const draft = (await card.count()) > 0 ? "draft" : "no-draft";
-            await fresh.locator('[data-testid="fm-settings-btn"]').click();
-            await fresh
-              .locator('[data-testid="fm-settings-nav-item"][data-screen="inbox"]')
-              .click();
-            const viewSelect = fresh.locator('[data-testid="fm-thread-view-select"]');
-            await expect(viewSelect).toHaveValue("compact", { timeout: 15_000 }).catch(() => {});
-            return `${draft}/${await viewSelect.inputValue()}`;
-          },
-          { timeout: 120_000, intervals: [2_000] },
-        )
-        .toBe("draft/compact");
-    } finally {
-      await ctx.close().catch(() => {});
-      stopPump();
-    }
-  });
-
-  test("a draft edited just before the compose sheet closes is saved", async ({ browser }) => {
-    // The autosave is debounced (500 ms) and ran in a task owned by the
-    // compose sheet: closing the sheet within the debounce cancelled it,
-    // so the last edit lived only in the page and was gone on reload.
-    const stopPump = startPermissionPump();
-    const ctx = await browser.newContext();
-    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
-    const alias = `fl${run}`;
-    const subject = `closed fast ${run}`;
-    try {
-      const page = await ctx.newPage();
-      await page.goto("");
-      await createIdentity(page, alias);
-      const app = page.frameLocator("iframe#app");
-      await app
-        .locator(`[data-testid="fm-id-row"][data-alias="${alias}"] [data-testid="fm-id-open"]`)
-        .first()
-        .click();
-      await app.locator('[data-testid="fm-compose-btn"]').click();
-      const sheet = app.locator('[data-testid="fm-compose-sheet"]');
-      await sheet.locator('input[placeholder="alias or address"]').fill(alias);
-      await sheet.locator("textarea.sheet-textarea").fill("first words");
-      await expect(sheet, "the first edit is stored").toHaveAttribute("data-autosave", "saved", {
-        timeout: 30_000,
-      });
-      // The last edit, then close at once: well inside the debounce.
-      await sheet.locator('input[placeholder="subject"]').fill(subject);
-      await sheet.locator(".sheet-x").click();
-      await expect(sheet).toHaveCount(0);
-      // The close hands the edit to a task that outlives the sheet; a reload
-      // before the node answers it would end that task with the page. Wait
-      // for the page to say every save is answered, never for a fixed time.
-      await expect(
-        app.locator("html"),
-        "the page says no save is still in flight",
-      ).toHaveAttribute("data-pending-saves", "0", { timeout: 30_000 });
-
-      await expect
-        .poll(
-          async () => {
-            await page.reload();
-            const fresh = page.frameLocator("iframe#app");
-            await expect(fresh.locator(".brand-name").first()).toContainText(APP_NAME, {
-              timeout: 60_000,
-            });
-            await fresh
-              .locator(`[data-testid="fm-id-row"][data-alias="${alias}"] [data-testid="fm-id-open"]`)
-              .first()
-              .click();
-            await fresh.locator('[data-testid="fm-folder-drafts"]').click();
-            const card = fresh.locator('[data-testid="fm-draft-card"]', { hasText: subject });
-            await expect(card).toBeVisible({ timeout: 15_000 }).catch(() => {});
-            return (await card.count()) > 0 ? "saved" : "lost";
-          },
-          { timeout: 120_000, intervals: [2_000] },
-        )
-        .toBe("saved");
-    } finally {
-      await ctx.close().catch(() => {});
-      stopPump();
-    }
-  });
-
-  test("an identity left at the reveal step gets its contracts on the next load", async ({
-    browser,
-  }) => {
-    // Creating an identity stores it in the mail delegate at once; its
-    // inbox and token-record contracts are published only when the user
-    // presses Continue on the reveal step. If the tab is reloaded before
-    // that, the next load lists the identity and GETs both contracts, the
-    // node answers NotFound (nobody holds them), and the #288 self-heal
-    // re-PUTs them. Without that, the identity would be listed but could
-    // neither receive nor send.
-    const stopPump = startPermissionPump();
-    const ctx = await browser.newContext();
-    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
-    const alias = `reveal${run}`;
-    try {
-      const page = await ctx.newPage();
-      const lines: string[] = [];
-      page.on("console", (msg) => lines.push(msg.text()));
-      await page.goto("");
-      const app = page.frameLocator("iframe#app");
-      await expect(app.locator(".brand-name").first()).toContainText(APP_NAME, {
-        timeout: 60_000,
-      });
-      await app.locator('[data-testid="fm-id-create"]').click();
-      await app.locator('[data-testid="fm-create-alias-input"]').fill(alias);
-      await app.locator('[data-testid="fm-create-submit"]').click();
-      // The reveal step: the delegate holds the identity now.
-      await expect(app.locator('[data-testid="fm-create-confirm"]')).toBeVisible({
-        timeout: 30_000,
-      });
-
-      // Leave without pressing Continue.
-      await page.reload();
-      const reloaded = page.frameLocator("iframe#app");
-      await expect(
-        reloaded.locator(`[data-testid="fm-id-row"][data-alias="${alias}"]`),
-        "the created identity is listed after the reload",
-      ).toBeVisible({ timeout: 60_000 });
-
-      const healed = (what: string) =>
-        lines.some(
-          (t) =>
-            t.includes(`own ${what} not found on the network`) &&
-            t.includes(`alias=\`${alias}\``) &&
-            t.includes("self-heal"),
-        );
-      await expect
-        .poll(() => healed("inbox") && healed("AFT record"), {
-          message: "both contracts were re-published on the next load",
-          timeout: 180_000,
-          intervals: [2_000],
-        })
-        .toBe(true);
-      // The lines above are logged as each re-PUT is SENT. Reloading before
-      // the node has stored them cancels them, and the next load then (rightly)
-      // self-heals again, so wait for the node to acknowledge both PUTs.
-      const stored = (what: string) =>
-        lines.some(
-          (t) =>
-            t.includes(`own ${what} re-published`) &&
-            t.includes(`alias=\`${alias}\``) &&
-            t.includes("self-heal stored"),
-        );
-      await expect
-        .poll(() => stored("inbox") && stored("AFT record"), {
-          message: "the node acknowledged both self-heal PUTs",
-          timeout: 120_000,
-          intervals: [1_000],
-        })
-        .toBe(true);
-      // And they are held now: a further load FINDS the inbox (a positive
-      // signal, not the mere absence of a self-heal line). Later lines are
-      // read from `mark` on, so nothing logged before is discarded.
-      const mark = lines.length;
-      const since = () => lines.slice(mark);
-      await page.reload();
-      await expect(
-        page
-          .frameLocator("iframe#app")
-          .locator(`[data-testid="fm-id-row"][data-alias="${alias}"]`),
-      ).toBeVisible({ timeout: 60_000 });
-      // Both contracts are found (a positive signal for each), so the check
-      // below runs after both answers, not before a late one.
-      const loaded = (line: string) =>
-        since().some((t) => t.includes(line) && t.includes(`alias=\`${alias}\``));
-      await expect
-        .poll(() => loaded("own inbox state loaded") && loaded("own AFT record loaded"), {
-          message: "the next load found the self-healed inbox and AFT record on the node",
-          timeout: 120_000,
-          intervals: [2_000],
-        })
-        .toBe(true);
-      expect(
-        since().some(
-          (t) =>
-            t.includes("not found on the network") &&
-            t.includes(`alias=\`${alias}\``) &&
-            t.includes("self-heal"),
-        ),
-        "after the self-heal the contracts are found, not re-published again",
-      ).toBe(false);
-      // Checked last, over every line of the test: a self-heal PUT that
-      // failed after the first poll passed still shows up here.
-      const failed = lines.filter((t) => t.includes("re-PUT failed") && t.includes(alias));
-      expect(failed, `no self-heal PUT failed: ${failed.join(" | ")}`).toEqual([]);
-    } finally {
-      await ctx.close().catch(() => {});
-      stopPump();
-    }
-  });
-
-  test("the identities hub's actions do not move while the rows and the migration report load", async ({
-    browser,
-  }) => {
-    // A press that lands while the page re-lays itself out is lost without
-    // an error, so the buttons must stay where the user first sees them.
-    // The page records every position each action button has had, in every
-    // animation frame from the first one it is visible in.
-    const stopPump = startPermissionPump();
-    const ctx = await browser.newContext();
-    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
-    const alias = `layout${run}`;
-    const actions = ["fm-id-create", "fm-id-restore"];
-    try {
-      const page = await ctx.newPage();
-      await page.goto("");
-      await createIdentity(page, alias);
-      await ctx.addInitScript((ids) => {
-        type Box = { x: number; y: number; w: number; h: number };
-        const seen: Record<string, { first: Box; last: Box }> = {};
-        const sample = () => {
-          for (const id of ids) {
-            const el = document.querySelector(`[data-testid="${id}"]`);
-            if (!el) continue;
-            const r = el.getBoundingClientRect();
-            const box = { x: r.left, y: r.top, w: r.width, h: r.height };
-            const e = seen[id];
-            if (!e) seen[id] = { first: box, last: box };
-            else e.last = box;
-          }
-          requestAnimationFrame(sample);
-        };
-        requestAnimationFrame(sample);
-        (window as unknown as { __actionPositions: typeof seen }).__actionPositions = seen;
-      }, actions);
-
-      await page.reload();
-      const app = page.frameLocator("iframe#app");
-      await expect(
-        app.locator(`[data-testid="fm-id-row"][data-alias="${alias}"]`),
-        "the identity's row has loaded",
-      ).toBeVisible({ timeout: 60_000 });
-      await expect(
-        app.locator('[data-testid="fm-migration-report"]'),
-        "the migration report has loaded",
-      ).toBeAttached({ timeout: 60_000 });
-      // Let any later layout change land before reading what was recorded.
-      await page.waitForTimeout(1_000);
-
-      const frame = await (await page.locator("iframe#app").elementHandle())!.contentFrame();
-      const seen = await frame!.evaluate(
-        () =>
-          (window as unknown as {
-            __actionPositions: Record<string, { first: Box; last: Box }>;
-          }).__actionPositions,
-      );
-      // What matters to a user: a press aimed at the button where it was
-      // first visible still lands on it once the hub has loaded. (The page's
-      // own few-pixel entrance animation and the font swap move it within
-      // its own bounds; the rows and the report moved it by a whole row.)
-      const inside = (b: Box, px: number, py: number) =>
-        px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h;
-      for (const id of actions) {
-        const e = seen[id];
-        expect(e, `${id} was seen`).toBeDefined();
-        expect(
-          inside(e.last, e.first.x + e.first.w / 2, e.first.y + e.first.h / 2),
-          `${id}: a press at its first position misses it now (${JSON.stringify(e)})`,
-        ).toBe(true);
-        expect(
-          inside(e.first, e.last.x + e.last.w / 2, e.last.y + e.last.h / 2),
-          `${id}: it moved away from where it was first seen (${JSON.stringify(e)})`,
-        ).toBe(true);
-      }
-    } finally {
-      await ctx.close().catch(() => {});
-      stopPump();
-    }
-  });
 });
 
 async function composeAndSend(
@@ -2773,7 +2263,8 @@ async function composeAndSend(
 /**
  * A wait for `page` to log that it holds the token record of the new identity
  * `alias`; make it before creating the identity. The v0.2.x way of sending
- * refuses to send until then, and the identity's row shows earlier.
+ * refuses to send until then, and the identity's row shows earlier. A record
+ * the node did not hold on load is put again, and logs the second line instead.
  */
 function tokenRecordLoaded(
   page: import("@playwright/test").Page,
@@ -2782,7 +2273,9 @@ function tokenRecordLoaded(
   let loaded = false;
   page.on("console", (m) => {
     const line = m.text();
-    loaded ||= line.includes("AFT.set_identity_contract") && line.includes(`\`${alias}\``);
+    loaded ||=
+      (line.includes("AFT.set_identity_contract") || line.includes("own AFT record re-published")) &&
+      line.includes(`\`${alias}\``);
   });
   return () =>
     expect
@@ -2801,7 +2294,7 @@ async function createIdentity(
   alias: string,
 ) {
   const app = page.frameLocator("iframe#app");
-  const recordLoaded = tokenRecordLoaded(page, alias);
+  let recordLoaded = tokenRecordLoaded(page, alias);
   // Topbar carries the brand name in both pre-login and the mailbox.
   await expect(app.locator(".brand-name").first()).toContainText(APP_NAME, {
     timeout: 60_000,
@@ -2817,6 +2310,9 @@ async function createIdentity(
   try {
     await expect(target).toBeVisible({ timeout: 15_000 });
   } catch {
+    // The new page has to load the record itself: what the old one logged
+    // does not count.
+    recordLoaded = tokenRecordLoaded(page, alias);
     await page.reload();
     const reloaded = page.frameLocator("iframe#app");
     await expect(reloaded.locator(".brand-name").first()).toContainText(
@@ -2830,8 +2326,6 @@ async function createIdentity(
   }
   await recordLoaded();
 }
-
-type Box = { x: number; y: number; w: number; h: number };
 
 interface PendingPrompt {
   nonce: string;

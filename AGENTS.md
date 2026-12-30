@@ -345,8 +345,13 @@ a build with `v1-transition`.
 - **The UI's `v1-transition`:** Compose sends the v0.2.x way to anyone not added
   by a new address (`v2::V1_SEND`). Only `cargo make test-e2e-real-node` and
   `test-e2e-background` build with it, for v0.2.x mail on their nodes. It needs a
-  delegate built with the delegate's own `v1-transition`, so they fail once the
-  UI embeds a frozen release delegate; `release.sh` runs `test-e2e-inbox-v2`
+  delegate built with the delegate's own `v1-transition`. The background proof
+  builds one from this source and embeds it (the `built-delegate` feature, which
+  brings `e2e-probe`, so no publish takes the build). `test-e2e-real-node`
+  embeds the committed delegate, so it fails once that is a frozen release one,
+  and its workflow then skips it. A real-node test that needs no v0.2.x sending
+  therefore belongs in `ui/tests/live-state.spec.ts`, not in `live-node.spec.ts`.
+  `release.sh` runs `test-e2e-inbox-v2`
   and `test-e2e-legacy-migration`.
   Only this build publishes a token record and token-generator delegate for an
   identity. Every build publishes a new identity's v0.2.x inbox, because "Share
@@ -375,7 +380,10 @@ a build with `v1-transition`.
   and RequireGhost, revocation, and a drain with every tab of the recipient
   closed. That drain must come from the inbox's notification within 120 s (read
   from the peer's log line above). When it does not, the run waits up to 18.3 more minutes for the `rescan`
-  wake-up, so it shows whether that fallback works, and then fails.
+  wake-up, so it shows whether that fallback works, and then fails. The same
+  run then does `live-state.spec.ts`: what a node keeps across reloads and tabs
+  (drafts, settings, a rename, an identity left at the recovery-key step), and
+  "Share address" with its import on the other node.
 
 The `legacy_*.toml` registries are validated by `ui/build.rs`
 (`freenet-migrate-build`; an empty registry fails the build) and pinned by

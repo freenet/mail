@@ -27,7 +27,14 @@ manual gap by adding a test, flip status to `auto` and link the test.
   isolated 2-node net (`scripts/run-isolated-nodes.sh`). Run via `cargo
   make test-e2e-real-node`, which builds the UI with `v1-transition`: its
   sends go the v0.2.x way. Cross-node send tests gated on
-  `FREENET_LIVE_E2E_SEND=1`.
+  `FREENET_LIVE_E2E_SEND=1`. It cannot run once the UI embeds a release's
+  delegate.
+- **iso state**: `ui/tests/live-state.spec.ts`, real-node tests that need no
+  v0.2.x sending: drafts, settings and a rename across reloads and tabs, an
+  identity left at the recovery-key step, the identities page staying still
+  while it loads, and "Share address" with its import on the other node. Run by
+  `cargo make test-e2e-inbox-v2`, before and after a release freezes the
+  delegate.
 - **inbox v2, offline** — `ui/tests/inbox-v2.spec.ts`: address and label
   parsing and warnings, the Ghost Key badge and its tier coming and going
   with the recipient's policy and the pass held, writing by name (an own
