@@ -3063,34 +3063,76 @@ fn an_invites_use_is_published_again_when_its_update_was_lost() {
     }
 }
 
-/// A message still in the inbox is not counted yet, though it is stored:
-/// counted then, it would take two of the invite's places, and the contract
-/// would drop another of the invite's that nobody has drained.
+/// One run of the node's drain of `a`'s inbox with room for `limit` messages.
+fn drain_some(world: &mut World, a: &Addr, limit: usize) -> freenet_mail_protocol::InboxV2Update {
+    let state = world.state(a);
+    let now = world.env.now.unwrap();
+    let mut s = crate::store::Space::new(&mut world.env, Origin([PROD; 32]));
+    let me = v2::me(&s, a).unwrap();
+    let mut rng = v2::background_rng(&mut s, &me, "test", now, &[]);
+    let change = OwnerChange::Drain;
+    let update = v2::owner_update(&mut s, &me, &state, change, now, &mut rng, limit, true);
+    update.unwrap().0
+}
+
+/// The update that drops a stored message is lost, and the next run has no
+/// slice left for messages. The stored one leaves with its count, and the one
+/// that nobody has stored keeps its place.
 #[test]
-fn an_invites_use_waits_for_the_message_it_counts_to_leave() {
+fn an_invites_stored_message_leaves_with_its_count_and_no_other() {
     let (mut world, a, c, id) = with_invite(2);
     assert!(world.send(&c, &a, "first").1);
     world.advance(3 * DAY + 13 * 3600);
-    // Stored and counted, but the update that drops it is lost.
-    world.update(&a, OwnerChange::AdvanceTime).unwrap();
-    assert!(world.send(&c, &a, "second").1);
-    assert_eq!(world.state(&a).messages.len(), 2);
-    // A run with no slice left for messages changes the owner record.
-    let state = world.state(&a);
-    let now = world.env.now.unwrap();
-    let mut s = crate::store::Space::new(&mut world.env, Origin([PROD; 32]));
-    let me = v2::me(&s, &a).unwrap();
-    let mut rng = v2::background_rng(&mut s, &me, "test", now, &[]);
-    let change = OwnerChange::Drain;
-    let (u, _) = v2::owner_update(&mut s, &me, &state, change, now, &mut rng, 0, true).unwrap();
-    assert_eq!(u.remaining, 2);
-    if let Some(delta) = u.update {
-        world.publish(&a, &delta);
-    }
-    assert_eq!(world.state(&a).messages.len(), 2, "none was dropped");
+    world.update(&a, OwnerChange::AdvanceTime).unwrap(); // lost
+    let (second, landed) = world.send(&c, &a, "second");
+    assert!(landed);
+    let u = drain_some(&mut world, &a, 0);
+    assert_eq!(u.remaining, 1);
+    world.publish(&a, &u.update.unwrap());
+    assert_eq!(used(&world, &a, &id), Some(1));
+    let left: Vec<_> = world.state(&a).messages.into_keys().collect();
+    assert_eq!(left, [ByteArray::new(second.id.0)]);
     settle(&mut world);
     assert_eq!(texts(&world.inbound(&a)), ["first", "second"]);
     assert_eq!(used(&world, &a, &id), Some(2));
+}
+
+/// A time that makes a tombstone needless may be lost. Until the network has
+/// it, the tombstone still goes out with every owner record: without it, the
+/// count of an earlier update that comes late finds its message still there
+/// and takes the place of one nobody has stored.
+#[test]
+fn a_tombstone_is_kept_until_the_network_has_the_time_past_it() {
+    for republish in [false, true] {
+        let (mut world, a, c, id) = with_invite(2);
+        let d = world.identity("dave");
+        let (first, landed) = world.send(&c, &a, "first");
+        assert!(landed);
+        world.advance(w::WINDOW_BACK + 3600);
+        let late = world.update(&a, OwnerChange::Drain).unwrap();
+        world.advance(3600);
+        // Lost, whichever carries the time.
+        if republish {
+            world.call_as(&a, Op::RepublishInboxV2 { addr: a }).unwrap();
+        } else {
+            world.update(&a, OwnerChange::AdvanceTime).unwrap();
+        }
+        // The next run gets to a stranger's message only.
+        for n in 0.. {
+            assert!(world.send(&d, &a, &format!("dave's {n}")).1);
+            if world.state(&a).messages.keys().next() != Some(&ByteArray::new(first.id.0)) {
+                break;
+            }
+        }
+        let u = drain_some(&mut world, &a, 1);
+        world.publish(&a, &u.update.unwrap());
+        assert!(send_unaware_of_usage(&mut world, &c, &a, "second"));
+        world.publish(&a, &late.update.unwrap());
+        settle(&mut world);
+        let got = texts(&world.inbound(&a));
+        assert!(got.contains(&"second".into()), "{got:?}");
+        assert_eq!(used(&world, &a, &id), Some(2));
+    }
 }
 
 /// Change Alice's inbox record as if an earlier run had left it so.
@@ -3235,11 +3277,11 @@ fn an_update_from_a_page_carries_what_its_copy_shows() {
     }
 }
 
-/// The one way a use is not counted, and it loses no mail: the update that
-/// removed the message was lost, and a page signs the next from a copy older
-/// than the message. The tombstone goes out, and the copy shows nothing to
-/// count. The invite then admits one more; the use is never charged later,
-/// when it could take the place of a message that came since.
+/// The one way a use is not counted, and it loses no mail: a page signs from a
+/// copy without a message that a job has drained, here one older than the
+/// message, with the job's update lost. The tombstone goes out, and the copy
+/// shows nothing to count. The invite then admits one more; the use is never
+/// charged later, when it could take the place of a message that came since.
 #[test]
 fn a_copy_older_than_a_lost_update_counts_too_few_and_loses_nothing() {
     let (mut world, a, c, id) = with_invite(1);
@@ -3704,6 +3746,7 @@ fn a_count_is_never_later_than_its_tombstone() {
 /// inbox, and no message it was entitled to is lost.
 fn mixed_updates_run(seed: u64, max: u8) -> Result<(), String> {
     let (mut world, a, c, id) = with_invite(max);
+    let d = world.identity("dave");
     let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
     let mut roll = |n: u64| {
         x ^= x << 13;
@@ -3714,6 +3757,10 @@ fn mixed_updates_run(seed: u64, max: u8) -> Result<(), String> {
     let mut sent: BTreeMap<w::B32, String> = BTreeMap::new();
     let mut copy = (world.env.now.unwrap(), world.inboxes[&a].clone());
     let mut late: Option<Vec<u8>> = None;
+    let held = |world: &World| {
+        let by_pass = |m: &&w::Message| matches!(m.admission, w::Admission::Pass { .. });
+        world.state(&a).messages.values().filter(by_pass).count()
+    };
     for step in 0..24 {
         let now = world.env.now.unwrap();
         // A page's copy is at most a day old.
@@ -3724,9 +3771,12 @@ fn mixed_updates_run(seed: u64, max: u8) -> Result<(), String> {
             0 => OwnerChange::Drain,
             _ => OwnerChange::AdvanceTime,
         };
+        if roll(4) == 0 {
+            world.send(&d, &a, &format!("dave {step:02}"));
+        }
         let real = world.inboxes[&a].clone();
-        match roll(7) {
-            0 | 1 if world.state(&a).messages.len() < 2 => {
+        match roll(8) {
+            0 | 1 if held(&world) < 2 => {
                 let text = format!("mail {step:02}");
                 let before: BTreeSet<_> = world.state(&a).messages.into_keys().collect();
                 if send_unaware_of_usage(&mut world, &c, &a, &text) {
@@ -3763,6 +3813,12 @@ fn mixed_updates_run(seed: u64, max: u8) -> Result<(), String> {
                     world.inboxes.insert(a, real);
                 }
             }
+            6 => {
+                let u = drain_some(&mut world, &a, roll(3) as usize);
+                if let Some(delta) = u.update {
+                    world.publish(&a, &delta);
+                }
+            }
             _ => copy = (now, real),
         }
         let st = world.state(&a);
@@ -3782,7 +3838,8 @@ fn mixed_updates_run(seed: u64, max: u8) -> Result<(), String> {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let got = texts(&world.inbound(&a));
+    let mut got = texts(&world.inbound(&a));
+    got.retain(|text| text.starts_with("mail"));
     if want.len() <= usize::from(max) && got != want {
         return Err(format!("sent {want:?}, stored {got:?}"));
     }

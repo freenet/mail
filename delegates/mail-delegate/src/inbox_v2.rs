@@ -608,9 +608,10 @@ pub fn republish_inbox(s: &mut Space<'_>, addr: &Addr) -> OpResult {
     let now = clock(s)?;
     let version = next_version(rec.max_version)?;
     let owner_time = guarded_time(rec.max_owner_time, now);
-    // A tombstone the time moves out of the window guards nothing.
-    rec.tombstones
-        .retain(|_, t| t.saturating_add(w::WINDOW_BACK) >= owner_time);
+    // A tombstone the time moves out of the window guards nothing in this
+    // state. The record keeps it until the network is seen to have the time.
+    let mut tombstones = rec.tombstones.clone();
+    tombstones.retain(|_, t| t.saturating_add(w::WINDOW_BACK) >= owner_time);
     let inherited_live = rec
         .inherited_revoked
         .is_some_and(|r| revocation_live(&rec, r.expiry, r.epoch, owner_time));
@@ -637,7 +638,7 @@ pub fn republish_inbox(s: &mut Space<'_>, addr: &Addr) -> OpResult {
     let (revoked, used) = live_ledger(s, &me, &rec, owner_time)?;
     rec.max_version = version;
     rec.max_owner_time = owner_time;
-    let signed = sign_owner(&me, &rec, version, rec.tombstones.clone());
+    let signed = sign_owner(&me, &rec, version, tombstones);
     rec.signed_owner = Some(owner_digest(&signed));
     // Recorded before anything signed leaves.
     let rec_item = item(ItemKind::InboxV2, addr, &[]);
@@ -1917,6 +1918,10 @@ pub(crate) fn owner_update(
     if new_time.is_none() && rec.max_owner_time > held_time && rec.max_owner_time <= time_bound {
         new_time = Some(rec.max_owner_time);
     }
+    // The record keeps them until the network is seen to have the time that
+    // makes them needless: the update that carries it may be lost, and the
+    // next must not go out without them.
+    rec.tombstones = tombstones.clone();
     if let Some(t) = new_time {
         // The time goes out with these tombstones, so what it moves out of
         // the window needs none.
@@ -1948,7 +1953,6 @@ pub(crate) fn owner_update(
     if let Some(t) = new_time {
         rec.max_owner_time = rec.max_owner_time.max(t);
     }
-    rec.tombstones = tombstones.clone();
     let owner = version.map(|v| sign_owner(me, &rec, v, tombstones));
     if let Some(o) = &owner {
         rec.signed_owner = Some(owner_digest(o));

@@ -473,6 +473,16 @@ dt "inbox v2: a count goes on from what the inbox shows" "$D/inbox_v2.rs" \
 dt "inbox v2: a page cannot make up a count" "$D/inbox_v2.rs" \
     '.filter(|u| genuine_usage(me, &id, u, state.owner.version))' '' \
     a_page_cannot_make_up_a_count
+dt "inbox v2: a tombstone is kept until the network has the time past it" "$D/inbox_v2.rs" \
+    '    let owner = version.map(|v| sign_owner(me, &rec, v, tombstones));' '    rec.tombstones = tombstones.clone();
+    let owner = version.map(|v| sign_owner(me, &rec, v, tombstones));' \
+    a_tombstone_is_kept_until_the_network_has_the_time_past_it
+dt "inbox v2: a republish keeps the tombstones its time makes needless" "$D/inbox_v2.rs" \
+    'sign_owner(&me, &rec, version, tombstones);' '{
+        rec.tombstones = tombstones.clone();
+        sign_owner(&me, &rec, version, tombstones)
+    };' \
+    a_tombstone_is_kept_until_the_network_has_the_time_past_it
 dt "inbox v2: an update from a page carries what its copy shows" "$D/inbox_v2.rs" \
     'if !from_node && delta != InboxDelta::default() {' 'if false {' \
     an_update_from_a_page_carries_what_its_copy_shows
