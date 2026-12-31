@@ -10,7 +10,7 @@ import { APP_NAME } from "./app-name";
 // and requires a running Freenet node to do anything useful. That
 // means we can't exercise compose, send, or multi-inbox delivery from
 // Playwright alone — the real end-to-end round trip is covered by
-// `live-node.spec.ts` (PR B) and the manual 7-step checklist in
+// `inbox-v2-live.spec.ts` and the manual checklist in
 // AGENTS.md §"End-to-end testing".
 //
 // What this spec IS for: proving that the publish pipeline

@@ -350,12 +350,19 @@ mod notfound_routing {
             .map(|l| l.split("//").next().unwrap_or(""))
             .collect::<Vec<_>>()
             .join("\n");
-        let confirm = &code[code.find("fn confirm_identity").unwrap()..];
-        let confirm = &confirm[..confirm.find("\n}\n").unwrap()];
+        let body = |name: &str| {
+            let from = &code[code.find(name).unwrap()..];
+            &from[..from.find("\n}\n").unwrap()]
+        };
+        let confirm = body("fn confirm_identity");
         let confirmed = confirm.find("Identity::set_confirmed(").unwrap();
-        let reloaded = confirm.find("load_identities().await").unwrap();
-        let waited = confirm.find("wait_ready(&addr).await").unwrap();
-        assert!(confirmed < reloaded && reloaded < waited);
+        let finished = confirm.find("load_then_wait_ready(addr).await").unwrap();
+        assert!(confirmed < finished);
+        let finish = body("fn load_then_wait_ready");
+        let reloaded = finish.find("load_identities().await").unwrap();
+        let started = finish.find("owner::start(addr)").unwrap();
+        let waited = finish.find("wait_ready(&addr).await").unwrap();
+        assert!(reloaded < started && started < waited);
     }
 
     /// The routing table holds the identity as it loaded, and the list holds
@@ -1757,7 +1764,7 @@ fn set_inbox_state(
     source: StateSource,
 ) {
     use crate::inbox::InboxModel;
-    // Release-visible: the live-node suite reads it as proof the node holds
+    // Release-visible: the real-node suites read it as proof the node holds
     // this identity's inbox (#288 self-heal).
     crate::log::info(format!(
         "own inbox state loaded (key={key}, alias=`{}`)",
@@ -3018,9 +3025,7 @@ pub(crate) async fn node_comms(
                     _ => {
                         match token_rec_to_id.remove(&key) {
                             Some(identity) => {
-                                // is a AFT record contract. Release-visible:
-                                // the live-node suite reads it as proof the
-                                // node holds this identity's AFT record (#288).
+                                // is a AFT record contract.
                                 crate::log::info(format!(
                                     "own AFT record loaded (key={key}, alias=`{}`)",
                                     identity.alias

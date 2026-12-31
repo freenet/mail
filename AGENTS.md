@@ -349,8 +349,13 @@ a build with `v1-transition`.
 - **The UI's `v1-transition`:** Compose sends the v0.2.x way to anyone not added
   by a new address (`v2::V1_SEND`). Only `cargo make test-e2e-real-node` and
   `test-e2e-background` build with it, for v0.2.x mail on their nodes. It needs a
-  delegate built with the delegate's own `v1-transition`, so they fail once the
-  UI embeds a frozen release delegate; `release.sh` runs `test-e2e-inbox-v2`
+  delegate built with the delegate's own `v1-transition`. The background proof
+  builds one from this source and embeds it (the `built-delegate` feature, which
+  brings `e2e-probe`, so no publish takes the build). `test-e2e-real-node`
+  embeds the committed delegate, so it fails once that is a frozen release one,
+  and its workflow then skips it. A real-node test that needs no v0.2.x sending
+  therefore belongs in `ui/tests/live-state.spec.ts`, not in `live-node.spec.ts`.
+  `release.sh` runs `test-e2e-inbox-v2`
   and `test-e2e-legacy-migration`.
   Only this build publishes a token record and token-generator delegate for an
   identity, and only in it does "Share address" give the v0.2.x address: every
@@ -378,10 +383,14 @@ a build with `v1-transition`.
   an offline UI test never stands as proof of them.
 - **`cargo make test-e2e-inbox-v2`:** two real nodes, the build with
   `test-ghost-master`: delivery by pass, by invite and through the queue, Open
-  and RequireGhost, revocation, and a drain with every tab of the recipient
+  and RequireGhost, revocation, what "Share address" gives imported on the other node
+  and kept across a reload, and a drain with every tab of the recipient
   closed. That drain must come from the inbox's notification within 120 s (read
   from the peer's log line above). When it does not, the run waits up to 18.3 more minutes for the `rescan`
-  wake-up, so it shows whether that fallback works, and then fails.
+  wake-up, so it shows whether that fallback works, and then fails. The same
+  run then does `live-state.spec.ts`: creating an identity and its backup, what a
+  node keeps across reloads and tabs (drafts, settings, a rename, an identity
+  left at the recovery-key step).
 
 The `legacy_*.toml` registries are validated by `ui/build.rs`
 (`freenet-migrate-build`; an empty registry fails the build) and pinned by
@@ -1102,8 +1111,10 @@ scope and the rationale.
 `ui/tests/live-node.spec.ts` drives the real `use-node` build through
 the AFT permission flow against the isolated 2-node network from
 `scripts/run-isolated-nodes.sh`. The build has the UI's `v1-transition`
-feature, since that flow is the v0.2.x way of sending; sending as v0.3.0 does
-is `cargo make test-e2e-inbox-v2`. One command runs the full pipeline:
+feature, since that flow is the v0.2.x way of sending, so it cannot run once the
+UI embeds a release's delegate. `cargo make test-e2e-inbox-v2` sends as v0.3.0
+does and also runs `ui/tests/live-state.spec.ts`, for whatever does not depend on
+the way of sending. One command runs the full pipeline:
 
 ```bash
 cargo make test-e2e-real-node
@@ -1118,9 +1129,8 @@ The harness only writes to a node it started: `run-isolated-nodes.sh`
 refuses any listener its pidfile does not name, and `publish-email-iso`
 runs its `check-ours` first. nova runs a production gateway on the old
 default ports, 7510 and 31338.
-The spec covers identity creation, reload-persistence, and (gated on
-`FREENET_LIVE_E2E_SEND=1`) the send-via-address-book → AFT permission
-→ inbox UPDATE round trip.
+The spec covers the send-via-address-book → AFT permission → inbox UPDATE
+round trip, replies, and sent and deleted mail across a reload.
 
 To leave the iso nodes up for inspection after the run:
 
@@ -1138,13 +1148,13 @@ to the gateway shell page's overlay HTML.
 
 Log assertions tail `<iso root>/gw/logs/freenet.*.log`
 (override via `FREENET_ISO_GW_LOG_DIR`) and grep for
-`UPDATE_PROPAGATION`, `allocate_token`, and the node compiling the mail
-delegate's code hash (proof the identity went through the delegate on
-the node). Day-1 AFT cap is dodged by wiping node data per run, so
+`UPDATE_PROPAGATION` and `allocate_token`; `live-state.spec.ts` looks for the
+node compiling the mail delegate's code hash (proof that the delegate the page
+embeds ran on the node). Day-1 AFT cap is dodged by wiping node data per run, so
 single-identity self-send works for the first send of the run.
 
-CI scope: this target is heavy (full freenet network + dx build
-+ headed browser) and is intended for tags / nightly, not every PR.
+CI scope: `e2e-real-node.yml` runs both suites on every PR, on tags and
+nightly, and this one only until a release's delegate is embedded.
 
 ### Manual E2E checklist (against a local node)
 

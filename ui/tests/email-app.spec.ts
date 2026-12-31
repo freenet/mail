@@ -992,7 +992,7 @@ test.describe("Drafts folder (#47a)", () => {
 // regress silently. Offline mode's coroutine handles CreateContact /
 // DeleteContact only — CreateIdentity is dropped — so the assertions stop
 // at the UI surface (form → reveal → dismiss). The actual identity
-// commit + delegate roundtrip is exercised by `live-node.spec.ts`.
+// commit + delegate roundtrip is exercised by `live-state.spec.ts`.
 
 test.describe("Create-alias reveal stage (#52)", () => {
   test("form → Generate shows six-word fingerprint + amber nudge", async ({
@@ -2360,7 +2360,7 @@ test.describe("Sent folder (#47b)", () => {
 
 // Issue #32 — rename own identity. Delete+create with same key at the
 // UI layer. Offline mode handles the action by relabelling ALIASES;
-// the use-node delegate round-trip is exercised by live-node.spec.ts.
+// the use-node delegate round-trip is exercised by live-state.spec.ts.
 test.describe("Rename identity (#32)", () => {
   test("renames an id-row in place and surfaces the new alias", async ({
     page,
@@ -2413,8 +2413,7 @@ test.describe("Rename identity (#32)", () => {
 });
 
 // Delete own identity (offline branch). Online use-node branch round-trips
-// through the identity-management delegate; covered by live-node.spec.ts
-// when the harness includes a delete step.
+// through the mail delegate; no real-node test deletes an identity yet.
 test.describe("Delete identity", () => {
   test("deletes an id-row after confirming the alias verbatim", async ({
     page,
@@ -2802,7 +2801,8 @@ test.describe("Sidebar fingerprint (#48)", () => {
 // the UI sets `Delivered` synchronously. These tests guard the offline
 // happy path; the use-node Pending → Delivered/Failed transitions are
 // driven by the api.rs UpdateResponse handler and exercised in
-// live-node.spec.ts.
+// live-node.spec.ts (the v0.2.x way of sending). What a release says after a
+// send is checked in inbox-v2-live.spec.ts.
 test.describe("Sent delivery state (#58)", () => {
   test("offline send marks the Sent row Delivered", async ({ page }) => {
     await page.goto("/");

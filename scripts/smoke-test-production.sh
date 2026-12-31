@@ -28,13 +28,12 @@
 # The production webapp is a `use-node` build — it expects a running
 # Freenet node to do anything user-facing — so a Playwright test that
 # loads it from a gateway and clicks "Create new identity" would need
-# to also spin up a disposable `freenet local` node, publish the test
-# contract to it, and wait through PQ keygen + contract-put
-# propagation. That's what `ui/tests/live-node.spec.ts` + `cargo make
-# test-ui-live` do (see Phase 5 PR B).
+# to also spin up disposable nodes, publish the test contract to them,
+# and wait through PQ keygen + contract-put propagation. That's what
+# `cargo make test-e2e-inbox-v2` does.
 #
 # The manual 7-step checklist in AGENTS.md §"End-to-end testing" is
-# the human-driven equivalent of the live-node test and is still the
+# the human-driven equivalent of that and is still the
 # canonical acceptance gate for a real release.
 
 set -euo pipefail
@@ -88,6 +87,5 @@ echo ""
 echo "✅ liveness check passed against $GATEWAY_URL"
 echo ""
 echo "For the full end-to-end round trip (create identities, send,"
-echo "receive, burn AFT tokens), run the manual checklist in"
-echo "AGENTS.md §\"End-to-end testing\" or wait for the automated"
-echo "live-node test landing in Phase 5 PR B."
+echo "receive), run the manual checklist in AGENTS.md"
+echo "§\"End-to-end testing\" or 'cargo make test-e2e-inbox-v2'."

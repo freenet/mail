@@ -13,7 +13,9 @@ export default defineConfig({
     // Likewise `cargo make test-e2e-background`, which sets this.
     ...(process.env.FREENET_BACKGROUND_PROOF === "1" ? [] : ["background-proof.spec.ts"]),
     // And `cargo make test-e2e-inbox-v2`.
-    ...(process.env.FREENET_INBOX_V2_LIVE === "1" ? [] : ["inbox-v2-live.spec.ts"]),
+    ...(process.env.FREENET_INBOX_V2_LIVE === "1"
+      ? []
+      : ["inbox-v2-live.spec.ts", "live-state.spec.ts"]),
   ],
   timeout: 120_000,
   retries: 2,

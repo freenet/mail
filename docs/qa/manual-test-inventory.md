@@ -27,7 +27,15 @@ manual gap by adding a test, flip status to `auto` and link the test.
   isolated 2-node net (`scripts/run-isolated-nodes.sh`). Run via `cargo
   make test-e2e-real-node`, which builds the UI with `v1-transition`: its
   sends go the v0.2.x way. Cross-node send tests gated on
-  `FREENET_LIVE_E2E_SEND=1`.
+  `FREENET_LIVE_E2E_SEND=1`. It cannot run once the UI embeds a release's
+  delegate.
+- **iso state**: `ui/tests/live-state.spec.ts`, real-node tests that need no
+  v0.2.x sending: creating an identity and its backup, a node holding its own
+  inbox, drafts, settings and a rename across reloads and tabs, an identity
+  left at the recovery-key step, and the identities page staying still while
+  it loads. Run by
+  `cargo make test-e2e-inbox-v2`, before and after a release freezes the
+  delegate.
 - **inbox v2, offline** — `ui/tests/inbox-v2.spec.ts`: address and label
   parsing and warnings, the Ghost Key badge and its tier coming and going
   with the recipient's policy and the pass held, writing by name (an own
@@ -88,8 +96,8 @@ spot.
 
 Rule: a folder-mutating behavior (send / delete / archive / draft) may
 be marked `auto` for its **across-reload** property only if a real
-`test("…")` in `live-node.spec.ts` reloads and re-asserts the folder
-state. In-session offline coverage is a separate, weaker row.
+`test("…")` in `live-node.spec.ts` or `live-state.spec.ts` reloads and
+re-asserts the folder state. In-session offline coverage is a separate, weaker row.
 
 ## Coverage matrix
 
@@ -97,8 +105,8 @@ state. In-session offline coverage is a separate, weaker row.
 
 | Behavior | Status | Test / recipe |
 |---|---|---|
-| Create identity (alias input + reveal stage + confirm) | auto | offline: `renders with mock identities and create link`; iso: `create identity → reload persists → drives permission flow`; without the v0.2.x way of sending, as in a release: `legacy-migration.spec.ts` (last step) and `inbox-v2-live.spec.ts` |
-| Identity surfaces without manual reload (#76) | auto | iso: `create identity → reload persists` |
+| Create identity (alias input + reveal stage + confirm) | auto | offline: `renders with mock identities and create link`; iso state: `create identity → reload persists → backup leaves the sandbox`; also `legacy-migration.spec.ts` (last step) and `inbox-v2-live.spec.ts` |
+| Identity surfaces without manual reload (#76) | auto | iso state: `create identity → reload persists → backup leaves the sandbox` |
 | Recovery-key codec: format pinned, whitespace/CRLF and a capitalised prefix tolerated, over-length input rejected before decoding, truncation / substitution / wrong prefix / River token / v1 and v3+ JSON rejected with distinct errors, v2 JSON fixture and the old exporter's exact output still restore | auto | Rust unit: `app::backup_token::tests::*` (`fixed_test_vector`, `committed_v2_json_fixture_still_restores`, `backup_from_the_old_exporter_shape_parses`, `prefix_is_case_insensitive_but_payload_is_not`, `over_length_input_is_rejected_before_decoding`, …) |
 | Restore form: paste + upload (.json,.txt), Restore disabled until input parses; paste box has autocomplete/autocorrect/spellcheck/autocapitalize off | auto | offline: `offers paste + upload, with Restore disabled until input parses` |
 | Restore form: bad paste shows inline error; capitalised, wrapped paste enables Restore | auto | offline: `pasting a recovery key enables Restore; a bad paste shows an error` |
@@ -119,7 +127,7 @@ state. In-session offline coverage is a separate, weaker row.
 | Settings: switching identity closes the panel and can't mark the other identity backed up | auto (desktop) | offline: `settings: switching identity closes the panel and can't mark the other identity` (skipped on mobile: switcher is desktop-only) |
 | Settings after an identity switch shows and edits the NEW identity's settings (backup state, signature; an edit doesn't copy the old identity's record) | auto (desktop) | offline: `settings: after switching identity, the screen shows and edits the NEW identity's settings` |
 | Clipboard/download relays reach a same-origin shell and nothing reaches a shell on another origin; a relayed download says "asked Freenet to save", not "Downloading" | auto | offline: `a same-origin shell receives the clipboard and download relays`, `a shell on another origin receives nothing` (stand-in shell page) |
-| Backup panel inside the real sandboxed gateway iframe: copy outcome + .txt download via shell proxy | auto (iso) | iso: `create identity → reload persists → drives permission flow` (step 5) |
+| Backup panel inside the real sandboxed gateway iframe: copy outcome + .txt download via shell proxy | auto (iso) | iso state: `create identity → reload persists → backup leaves the sandbox` (step 5) |
 | Copy into a real password manager (1Password / Bitwarden / KeePassXC / browser), then paste back into Restore | manual | On a published build, open an identity's ↓ panel, Copy, paste into a new password-manager entry named with the suggested title, then Restore → paste from the manager. Fingerprint must match. Repeat in Firefox and Safari: the copy path differs per browser (execCommand vs shell proxy), and only Chromium runs in CI. |
 | Backup → restore round-trip (export, wipe, import, identity present) | manual | Copy the recovery key, log out / wipe node data, restore by pasting it, confirm alias + sent + drafts present |
 | Rename identity in place | auto | offline: `renames an id-row in place and surfaces the new alias` |
@@ -136,7 +144,7 @@ state. In-session offline coverage is a separate, weaker row.
 | Behavior | Status | Test / recipe |
 |---|---|---|
 | Share modal contains six-word fingerprint + `name@address` | auto | offline: `opens with six-word fingerprint, address, and copy button` |
-| What Share gives works in "Add a contact" and "Import contact"; a v0.2.x address still imports | auto | offline (`inbox-v2.spec.ts`): `what Share gives works in both contact forms`; iso: `cargo make test-e2e-inbox-v2` |
+| What Share gives works in "Add a contact" and "Import contact"; a v0.2.x address still imports; imported contacts survive a reload | auto | offline (`inbox-v2.spec.ts`): `what Share gives works in both contact forms`; iso: `inbox-v2-live.spec.ts`, `inbox v2 between two nodes` |
 | Import contact: alias → resolves in compose | auto | offline: `import contact card → appears in contacts section → compose accepts alias` |
 | Verify checkbox tick → badge flips to verified | auto | offline: `ticking the verify card flips the contact's badge to verified` |
 | Verify button promotes unverified contact in place (#87) | auto | offline: `Verify button promotes an unverified contact in place` |
@@ -263,7 +271,7 @@ add/remove protocol.
 | Legacy delegate migration: a v0.2.7 identity and archive arrive in the current UI | auto (rust) + auto (iso) | `cargo test -p freenet-email-ui --lib migration` drives the real walk against the real delegate handlers (every outcome). Path on a real node: `cargo make test-e2e-legacy-migration` → `legacy-migration.spec.ts`, seeded by `tools/v1-node-seed` through the frozen delegates. |
 | Legacy delegate migration: contacts that moved are listed without a page reload | auto | offline: `a contact that moved is listed without reloading the page`; unit: `app::contact_store::tests::*` (name clashes, contacts edited or removed during a load, two loads at once) |
 | Legacy delegate scrub: after a backup the v0.2.x delegates are cleared and the mail delegate still holds the data | auto (rust) + auto (iso) | `cargo test -p freenet-email-ui --lib migration::tests::scrub` (one test per check, resume and order). Real node: the same `cargo make test-e2e-legacy-migration`, whose last step is `v1-node-seed --expect-cleared`. |
-| AFT verified-sender bypass toggle dispatches ModifySettings (#157) | auto | iso: `verified-skip toggle dispatches ModifySettings + flips state (#157)` |
+| AFT verified-sender bypass toggle dispatches ModifySettings (#157) | auto | iso state: `verified-skip toggle dispatches ModifySettings + flips state (#157)` |
 | AFT settings copy distinguishes sender vs recipient scope (#266) | manual | Open Settings → Anti-Flood (AFT). Verify lede paragraph mentions sender-vs-recipient split. "Your inbox policy: let verified senders skip tokens" Card states recipient-side scope. (There is no client-side auto-confirm of the node's permission prompt: the node asks the user.) |
 | AFT bypass not-applied diagnostic surfaces gate reason (#266) | manual | Needs a build with `FREENET_UI_FEATURES=v1-transition`: only the v0.2.x way of sending uses tokens. With recipient-side `allow_verified_skip_token` OFF (or sender VK not in `verified_senders`, or cache miss), send a message and grep node/UI logs for `send.start_sending: AFT bypass NOT applied … (#266)` line. Expect one of three reason strings matching the failing gate (cache miss / flag off / VK not in set). |
 | WIP: read receipts toggle (gated) | blocked | Issue #69 — feature not implemented |
@@ -287,7 +295,7 @@ add/remove protocol.
 |---|---|---|
 | Peer down mid-send | manual | iso harness up, kill peer, alice sends, expect graceful failure (toast / Sent Failed) |
 | WebSocket reconnect | manual | Drop ws (devtools or kill node), reconnect, confirm UI recovers |
-| Own inbox durably held + fetchable cross-node (#288) | auto (iso) | `live-node.spec.ts` → `node holds its own inbox — no subscribe-before-get reject (#288)` (node-local: no NotFound for own inbox) + `alice → bob across nodes: send + receive end-to-end (#81)` / `reply resolves after add-from-message under a different nickname (#289)` (cross-node import resolves `fm-verify-check` ⇒ recipient inbox fetchable from the other node). |
+| Own inbox durably held + fetchable cross-node (#288) | auto (iso) | `live-state.spec.ts` → `node holds its own inbox — no subscribe-before-get reject (#288)` (node-local: no NotFound for own inbox) + `inbox-v2-live.spec.ts` → `inbox v2 between two nodes` (Bob imports Fay by her v0.2.x address) and `live-node.spec.ts` → `alice → bob across nodes: send + receive end-to-end (#81)` / `reply resolves after add-from-message under a different nickname (#289)` (cross-node import resolves `fm-verify-check` ⇒ recipient inbox fetchable from the other node). |
 | Own inbox **self-heal re-PUT** after it fell off the network (NotFound → reconstruct + PUT-with-subscribe) | blocked (iso) | The re-PUT arm (`ui/src/api.rs` `ContractResponse::NotFound`) only fires when an own inbox key GETs NotFound (or an own AFT key, in a build with `v1-transition`). The iso 2-node net has **no churn**, so a freshly-PUT inbox never falls off — the NotFound branch cannot be naturally triggered. Reproducing needs a churn/expiry hook or a debug "drop my inbox from the network" affordance. Routing logic covered by the `notfound_routing` host unit tests in `ui/src/api.rs`. Manual recipe: identity created on an old build (pre-`subscribe:true`) → upgrade → open inbox → telemetry shows a fresh `put_request` for the inbox key + recipients can import. |
 | AFT slot exhaustion (day-1 cap, #85) | blocked | Issue #85 — needs tier configurability |
 | Concurrent same-alias sends from 2 devices | manual | Restore backup on second browser, both compose-and-send simultaneously, observe Sent rows |

@@ -114,6 +114,11 @@ use-node = []
 # run as `data-jobs-run` and lists every kept copy to count them. Off in every
 # build that ships; `cargo make test-e2e-background` turns it on.
 e2e-probe = []
+# The page embeds the mail delegate in FREENET_MAIL_BUILT_DELEGATE_DIR instead of
+# the committed one: the background proof needs a delegate that allows the
+# v0.2.x way, which a release's does not. It brings `e2e-probe`, whose marker
+# makes `scripts/check-release-scrub.sh` refuse the build everywhere else.
+built-delegate = ["e2e-probe"]
 # Inbox parameters name the test Ghost Key master of
 # contracts/inbox-v2/tests/fixtures/ghost-keys.txt, and the page answers its
 # own Ghost Key requests with that fixture's keys (ui/src/ghostkeys.rs), so a

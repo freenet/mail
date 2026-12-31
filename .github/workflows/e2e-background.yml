@@ -17,8 +17,10 @@ on:
       - 'ui/src/jobs.rs'
       - 'ui/src/mail_delegate/**'
       - 'ui/src/local_state/**'
+      - 'ui/src/v2/owner.rs'
       - 'ui/tests/background-proof.spec.ts'
       - 'published-contract/candidate/**'
+      - 'scripts/build-wasm.sh'
       - '.github/workflows/e2e-background.yml'
   schedule:
     # Nightly at 05:30 UTC, an hour after the other real-node run.

@@ -1825,6 +1825,12 @@ guard "a publish refuses the probe" "$STAGE/scripts/check-release-scrub.sh" \
 guard "the probe is allowed only where the background proof says so" "$STAGE/scripts/check-release-scrub.sh" \
     '[ "$ABSENT" -eq 1 ] && [ "${FREENET_E2E_PROBE_ISO:-}" = "1" ]' '[ "$ABSENT" -eq 1 ]' \
     "not ok - a test publish refuses a build with the probe" scrub_release_tests
+guard "a build with its own delegate counts as a probe build" "$STAGE/ui/Cargo.toml" \
+    'built-delegate = ["e2e-probe"]' 'built-delegate = []' \
+    "not ok - a build with its own delegate is not refused as a probe build" scrub_release_tests
+guard "the kept real-node tests run with a release's delegate" "$STAGE/Makefile.toml" \
+    'npx playwright test inbox-v2-live.spec.ts live-state.spec.ts ' 'npx playwright test inbox-v2-live.spec.ts ' \
+    "not ok - the real-node tests that need no v0.2.x sending do not run with a release's delegate" scrub_release_tests
 guard "a release refuses a build that sends the v0.2.x way" "$STAGE/scripts/check-release-scrub.sh" \
     'if [ "$v1_send" -eq 1 ]; then exit 1; fi' '' \
     "not ok - a production build that sends the v0.2.x way is refused" scrub_release_tests
