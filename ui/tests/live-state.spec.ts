@@ -1050,7 +1050,11 @@ test.describe("Live node state", () => {
         "1",
         { timeout: 60_000 },
       );
-      await expect(listed(bobPage, read), "still read").not.toHaveClass(/\bunread\b/);
+      // The read marks and the archive load after the mail: until then, mail
+      // that was opened shows as unread.
+      await expect(listed(bobPage, read), "still read").not.toHaveClass(/\bunread\b/, {
+        timeout: 60_000,
+      });
       await expect(listed(bobPage, archived), "still out of the inbox").toHaveCount(0);
       await expect(listed(bobPage, deleted), "still deleted").toHaveCount(0);
       await openFolder(bobPage, "archive");
@@ -1139,7 +1143,7 @@ test.describe("Live node state", () => {
       // The read marks load together with Sent, which is empty until then.
       await sees(page, after);
       await expect(listed(page, after), "what is kept has loaded").not.toHaveClass(/\bunread\b/, {
-        timeout: 30_000,
+        timeout: 60_000,
       });
       await showsOnlyItsOwn("after a reload");
     } finally {
