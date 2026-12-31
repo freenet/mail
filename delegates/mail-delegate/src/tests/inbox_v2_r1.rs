@@ -750,12 +750,6 @@ fn a_page_state_admission_is_checked_before_it_counts() {
     // state that results is valid.
     world.publish(&a, &update);
     assert!(delta.usage.is_empty(), "an invite use was counted");
-    assert!(
-        world
-            .ledger(&a, invite.cert.pass_id.as_slice())
-            .drained
-            .is_empty()
-    );
     assert!(world.inbound(&a).iter().all(|m| m.ghost_vk.is_none()));
 }
 
