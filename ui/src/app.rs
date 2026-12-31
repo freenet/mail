@@ -3735,12 +3735,9 @@ fn MessageList() -> Element {
 
     {
         let current_active_id: UserId = user.read().active_id.unwrap();
-        let all_data = inbox_data.snapshot();
-        if let Some((current_model, id)) = all_data.iter().find_map(|ib| {
-            crate::log::debug!("trying to get identity for {key}", key = &ib.borrow().key);
-            let id = crate::inbox::InboxModel::contract_identity(&ib.borrow().key).unwrap();
-            (id.id == current_active_id).then_some((ib, id))
-        }) {
+        // By owner: a deleted identity's inbox stays in the list with none.
+        let current_model = pick_inbox(&inbox_data.snapshot(), current_active_id, inbox_owner);
+        if let (Some(current_model), Some(id)) = (current_model, user.read().logged_id()) {
             let inbox = inbox.read();
             let mut emails = inbox.messages.borrow_mut();
             let alias = id.alias.to_string();
