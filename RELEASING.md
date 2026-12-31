@@ -226,7 +226,7 @@ There are two ways to cover the real round trip:
    against two fresh nodes, isolated from the real network. This exercises
    real key generation, real contract puts, and real mail between
    identities on different nodes.
-2. **Manual**: the 7-step checklist in AGENTS.md §"End-to-end
+2. **Manual**: the 9-step checklist in AGENTS.md §"End-to-end
    testing", run against a real `freenet network` node. This is the
    canonical acceptance gate for a real release.
 

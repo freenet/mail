@@ -3,25 +3,37 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { APP_NAME } from "./app-name";
 import {
+  accepts,
+  addressOf,
   app,
   attachEvidence,
   BASE_URL,
+  clickSend,
   CONTRACT_ID,
   createIdentity,
   GW,
   importContact,
+  listed,
   open,
+  openFolder,
   openIdentity,
+  openMessage,
   PEER,
   PEER_URL,
   pump,
   recordEvidence,
+  reloadSaved,
+  sees,
+  send,
   settings,
   shareOf,
+  tid,
+  toIdentities,
 } from "./live-harness";
+import { TID } from "./testids";
 
-// What the app keeps on a real node, whichever way it sends: identities,
-// drafts, settings and contacts across reloads and tabs. Run by
+// What the app keeps on a real node: identities, drafts, settings and mail
+// (sent, read, archived, deleted) across reloads and tabs. Run by
 // `cargo make test-e2e-inbox-v2`, whose build sends as a release does, so these
 // go on running once the UI embeds a frozen release delegate, which
 // `live-node.spec.ts` (the v0.2.x way) cannot.
@@ -32,6 +44,9 @@ import {
 // A second attempt would meet what the first one left on the node. The timeout
 // is longer than the waits inside, so a slow step fails with its own message.
 test.describe.configure({ retries: 0, timeout: 600_000 });
+
+// Several sends between two nodes, each of which may take minutes.
+const MAIL_TEST_MS = 1_800_000;
 
 type Box = { x: number; y: number; w: number; h: number };
 
@@ -837,6 +852,240 @@ test.describe("Live node state", () => {
     } finally {
       await ctx.close().catch(() => {});
       stopPump();
+    }
+  });
+
+  // Mail across a reload. Each test sends between two identities of its own.
+  // A node holds 16 identities, and the gateway has 14 after a whole run.
+
+  test("sent mail stays in Sent, not Drafts, across a reload (#286, #204)", async ({
+    browser,
+  }) => {
+    test.setTimeout(MAIL_TEST_MS);
+    const stopGw = pump(GW);
+    const stopPeer = pump(PEER);
+    const aliceCtx = await browser.newContext();
+    const bobCtx = await browser.newContext();
+    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
+    const alice = `sna${run}`;
+    const bob = `snb${run}`;
+    const subject = `stays sent ${run}`;
+    const broken: string[] = [];
+    try {
+      const alicePage = await open(aliceCtx, BASE_URL);
+      alicePage.on("pageerror", (e) => broken.push(e.message));
+      alicePage.on("console", (m) => {
+        if (/PANIC|unknown contract key/.test(m.text())) broken.push(m.text());
+      });
+      const bobPage = await open(bobCtx, PEER_URL);
+      await createIdentity(alicePage, alice);
+      await createIdentity(bobPage, bob);
+      await importContact(alicePage, await shareOf(bobPage, bob), bob, true);
+
+      // #204: after a reload the page follows a contact's inbox again, and a
+      // change to that inbox (her own mail to him) must not upset it.
+      await reloadSaved(alicePage);
+      await openIdentity(alicePage, alice);
+      await expect(await send(alicePage, bob, subject)).toHaveAttribute("data-delivered", "true");
+      await openIdentity(bobPage, bob);
+      await accepts(bobPage, subject);
+      await sees(bobPage, subject);
+
+      const a = app(alicePage);
+      const isSentOnly = async (when: string) => {
+        await openFolder(alicePage, "sent");
+        await expect(
+          a.locator(tid(TID.fmSentCard), { hasText: subject }),
+          `in Sent ${when}`,
+        ).toBeVisible({ timeout: 30_000 });
+        await openFolder(alicePage, "drafts");
+        await expect(a.locator(tid(TID.fmDraftCard)), `not in Drafts ${when}`).toHaveCount(0);
+      };
+      await isSentOnly("before the reload");
+      await reloadSaved(alicePage);
+      await openIdentity(alicePage, alice);
+      await isSentOnly("after the reload");
+      expect(broken, "no panic, and no update the page cannot place").toEqual([]);
+    } finally {
+      await aliceCtx.close().catch(() => {});
+      await bobCtx.close().catch(() => {});
+      stopGw();
+      stopPeer();
+    }
+  });
+
+  test("read, archived and deleted mail stays so across a reload, and Reply finds a renamed sender (#113, #286, #289)", async ({
+    browser,
+  }) => {
+    test.setTimeout(MAIL_TEST_MS);
+    const stopGw = pump(GW);
+    const stopPeer = pump(PEER);
+    const aliceCtx = await browser.newContext();
+    const bobCtx = await browser.newContext();
+    // Bob's requests to his node go through here, so the test can hold them.
+    let holding = false;
+    const held: (() => void)[] = [];
+    await bobCtx.routeWebSocket(/\/v1\/contract\/command/, (ws) => {
+      const server = ws.connectToServer();
+      ws.onMessage((message) => {
+        if (holding) held.push(() => server.send(message));
+        else server.send(message);
+      });
+    });
+    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
+    const alice = `rda${run}`;
+    const bob = `rdb${run}`;
+    // What Bob calls Alice, who signs her mail with `alice`.
+    const pal = `pal${run}`;
+    const read = `read me ${run}`;
+    const archived = `archive me ${run}`;
+    const deleted = `delete me ${run}`;
+    try {
+      const alicePage = await open(aliceCtx, BASE_URL);
+      const bobPage = await open(bobCtx, PEER_URL);
+      await createIdentity(alicePage, alice);
+      await createIdentity(bobPage, bob);
+      await importContact(alicePage, await shareOf(bobPage, bob), bob, true);
+      await openIdentity(alicePage, alice);
+      for (const subject of [read, archived, deleted]) {
+        await expect(await send(alicePage, bob, subject)).toHaveAttribute(
+          "data-delivered",
+          "true",
+        );
+      }
+
+      // Accepting a sender takes all of their mail that waits, so let it all
+      // arrive first.
+      const b = app(bobPage);
+      await openIdentity(bobPage, bob);
+      await settings(bobPage);
+      await expect(b.locator(tid(TID.fmV2QueueRow)), "all three wait in the queue").toHaveCount(3, {
+        timeout: 180_000,
+      });
+      await accepts(bobPage, read, false, pal);
+      for (const subject of [read, archived, deleted]) await sees(bobPage, subject);
+
+      await expect(listed(bobPage, read), "unread until opened").toHaveClass(/\bunread\b/);
+      await openMessage(bobPage, read);
+      await expect(listed(bobPage, read), "read once opened").not.toHaveClass(/\bunread\b/);
+
+      await (await openMessage(bobPage, archived)).locator(tid(TID.fmArchive)).click();
+      await expect(b.getByText("Archived", { exact: true })).toBeVisible({ timeout: 30_000 });
+
+      // A delete is not reported done before the node has it: a reload in
+      // that window brings the message back.
+      const toDelete = await openMessage(bobPage, deleted);
+      holding = true;
+      await toDelete.locator(tid(TID.fmDelete)).click();
+      await expect(listed(bobPage, deleted)).toHaveCount(0);
+      await expect(b.locator("html"), "the delete is in flight").not.toHaveAttribute(
+        "data-pending-saves",
+        "0",
+      );
+      expect(held.length, "the delete was sent and is held").toBeGreaterThan(0);
+      expect(await b.getByText("Deleted", { exact: true }).count(), "not reported yet").toBe(0);
+      holding = false;
+      for (const pass of held.splice(0)) pass();
+      await expect(b.getByText("Deleted", { exact: true })).toBeVisible({ timeout: 30_000 });
+
+      await reloadSaved(bobPage);
+      await openIdentity(bobPage, bob);
+      // Rows show as they load. The node's own count of the mail it holds
+      // says when all are in, and that no copy of the other two is left.
+      await sees(bobPage, read);
+      await expect(b.locator(tid(TID.fmList)), "the node holds one message").toHaveAttribute(
+        "data-v2-stored",
+        "1",
+        { timeout: 60_000 },
+      );
+      await expect(listed(bobPage, read), "still read").not.toHaveClass(/\bunread\b/);
+      await expect(listed(bobPage, archived), "still out of the inbox").toHaveCount(0);
+      await expect(listed(bobPage, deleted), "still deleted").toHaveCount(0);
+      await openFolder(bobPage, "archive");
+      const cards = b.locator(tid(TID.fmArchiveCard));
+      await expect(cards.filter({ hasText: archived }), "still in Archive").toBeVisible();
+      await expect(cards, "and nothing else is").toHaveCount(1);
+
+      // #289: Reply addresses her by Bob's name for her, not by her own.
+      await openFolder(bobPage, "inbox");
+      await (await openMessage(bobPage, read)).locator(tid(TID.fmReply)).click();
+      const sheet = b.locator(tid(TID.fmComposeSheet));
+      await expect(sheet.locator('input[placeholder="alias or address"]')).toHaveValue(pal);
+      await sheet.locator("textarea.sheet-textarea").fill("found you");
+      await expect(await clickSend(bobPage)).toHaveText(new RegExp(`^Delivered to ${pal}\\.`));
+      await sees(alicePage, `Re: ${read}`);
+    } finally {
+      await aliceCtx.close().catch(() => {});
+      await bobCtx.close().catch(() => {});
+      stopGw();
+      stopPeer();
+    }
+  });
+
+  test("an identity made again under a deleted one's name shows none of its mail (#5)", async ({
+    browser,
+  }) => {
+    test.setTimeout(MAIL_TEST_MS);
+    const stopPeer = pump(PEER);
+    const ctx = await browser.newContext();
+    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
+    const writer = `rgw${run}`;
+    const again = `rga${run}`;
+    const before = `for the first ${run}`;
+    const after = `for the second ${run}`;
+    try {
+      const page = await open(ctx, PEER_URL);
+      const a = app(page);
+      await createIdentity(page, writer);
+      await createIdentity(page, again);
+
+      // The first one has mail it opened, and mail it sent.
+      await openIdentity(page, writer);
+      await expect(await send(page, again, before)).toHaveAttribute("data-delivered", "true");
+      await openIdentity(page, again);
+      const firstAddress = await addressOf(page);
+      await accepts(page, before);
+      await sees(page, before);
+      await openMessage(page, before);
+      await expect(await send(page, writer, `from the first ${run}`)).toHaveAttribute(
+        "data-delivered",
+        "true",
+      );
+      await openFolder(page, "sent");
+      await expect(a.locator(tid(TID.fmSentCard))).toHaveCount(1);
+
+      await toIdentities(page);
+      const row = a.locator(`${tid(TID.fmIdRow)}[data-alias="${again}"]`);
+      await row.locator(tid(TID.fmIdDelete)).click();
+      await a.locator(tid(TID.fmDeleteConfirmInput)).fill(again);
+      await a.locator(tid(TID.fmDeleteConfirmSubmit)).click();
+      await expect(row, "the first is deleted").toHaveCount(0, { timeout: 60_000 });
+      await createIdentity(page, again);
+
+      // New mail to the name reaches the second, which shows that and no more.
+      await openIdentity(page, writer);
+      await expect(await send(page, again, after)).toHaveAttribute("data-delivered", "true");
+      await openIdentity(page, again);
+      expect(await addressOf(page), "a new address").not.toBe(firstAddress);
+      await accepts(page, after);
+      const showsOnlyItsOwn = async (when: string) => {
+        await sees(page, after);
+        await expect(a.locator(tid(TID.fmList)), `${when}: the node holds one`).toHaveAttribute(
+          "data-v2-stored",
+          "1",
+          { timeout: 60_000 },
+        );
+        await expect(a.locator(tid(TID.fmThreadGroup)), `${when}: one row`).toHaveCount(1);
+        await openFolder(page, "sent");
+        await expect(a.locator(tid(TID.fmSentCard)), `${when}: nothing sent`).toHaveCount(0);
+      };
+      await showsOnlyItsOwn("at once");
+      await reloadSaved(page);
+      await openIdentity(page, again);
+      await showsOnlyItsOwn("after a reload");
+    } finally {
+      await ctx.close().catch(() => {});
+      stopPeer();
     }
   });
 });

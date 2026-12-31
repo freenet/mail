@@ -390,7 +390,8 @@ a build with `v1-transition`.
   wake-up, so it shows whether that fallback works, and then fails. The same
   run then does `live-state.spec.ts`: creating an identity and its backup, what a
   node keeps across reloads and tabs (drafts, settings, a rename, an identity
-  left at the recovery-key step).
+  left at the recovery-key step; sent, read, archived and deleted mail), and that
+  an identity made under a deleted one's name shows none of its mail.
 
 The `legacy_*.toml` registries are validated by `ui/build.rs`
 (`freenet-migrate-build`; an empty registry fails the build) and pinned by

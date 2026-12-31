@@ -95,7 +95,7 @@ export async function createIdentity(page: Page, alias: string) {
 }
 
 /** Back to the list of identities. */
-async function toIdentities(page: Page) {
+export async function toIdentities(page: Page) {
   const a = app(page);
   if (await a.locator(tid(TID.fmApp)).isVisible().catch(() => false)) {
     const burger = a.locator(tid(TID.fmHamburger));
@@ -217,6 +217,65 @@ export async function clickSend(page: Page): Promise<Locator> {
 export async function send(page: Page, to: string, subject: string): Promise<Locator> {
   await compose(page, to, subject);
   return clickSend(page);
+}
+
+/**
+ * `subject` waits in the new-contacts queue; accept its sender. A sender who
+ * is not a contact yet is saved as `name`, or under the name the form suggests.
+ */
+export async function accepts(page: Page, subject: string, contact = false, name?: string) {
+  await settings(page);
+  const a = app(page);
+  const row = a.locator(`${tid(TID.fmV2QueueRow)}[data-title="${subject}"]`);
+  await expect(row, `${subject} is in the new-contacts queue`).toBeVisible({ timeout: 180_000 });
+  await row.locator(tid(TID.fmV2QueueAccept)).click();
+  if (!contact) {
+    if (name) await row.locator(tid(TID.fmV2QueuePetname)).fill(name);
+    await row.locator(tid(TID.fmV2QueueConfirm)).click();
+  }
+  await expect(row).toHaveCount(0, { timeout: 240_000 });
+  await expect(a.locator(tid(TID.fmV2Queue))).toContainText("Accepted");
+  await closeSettings(page);
+}
+
+/** The row of `subject` in the open folder's list. */
+export const listed = (page: Page, subject: string): Locator =>
+  app(page).locator(`${tid(TID.fmList)} article`, { hasText: subject });
+
+export async function sees(page: Page, subject: string) {
+  await expect(listed(page, subject), `${subject} is in the inbox`).toBeVisible({
+    timeout: 180_000,
+  });
+}
+
+/** Open `subject` from the list; its row in the open conversation. */
+export async function openMessage(page: Page, subject: string): Promise<Locator> {
+  await listed(page, subject).click();
+  const row = app(page)
+    .locator(tid(TID.fmThreadContainer))
+    .locator(tid(TID.fmThreadRow), { hasText: subject })
+    .first();
+  await row.waitFor({ timeout: 10_000 });
+  return row;
+}
+
+export async function openFolder(page: Page, folder: "inbox" | "sent" | "drafts" | "archive") {
+  const button = app(page).locator(`[data-testid="fm-folder-${folder}"]`);
+  await button.click();
+  await expect(button).toHaveClass(/\bactive\b/);
+}
+
+/** Reload once the page says that the node has answered every save. */
+export async function reloadSaved(page: Page) {
+  await expect(app(page).locator("html"), "no save is in flight").toHaveAttribute(
+    "data-pending-saves",
+    "0",
+    { timeout: 30_000 },
+  );
+  await page.reload();
+  await expect(app(page).locator(".brand-name").first()).toContainText(APP_NAME, {
+    timeout: 60_000,
+  });
 }
 
 type Evidence = {

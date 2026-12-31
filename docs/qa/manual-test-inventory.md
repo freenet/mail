@@ -32,8 +32,9 @@ manual gap by adding a test, flip status to `auto` and link the test.
 - **iso state**: `ui/tests/live-state.spec.ts`, real-node tests that need no
   v0.2.x sending: creating an identity and its backup, a node holding its own
   inbox, drafts, settings and a rename across reloads and tabs, an identity
-  left at the recovery-key step, and the identities page staying still while
-  it loads. Run by
+  left at the recovery-key step, the identities page staying still while
+  it loads, sent, read, archived and deleted mail across a reload, and an
+  identity made under a deleted one's name. Run by
   `cargo make test-e2e-inbox-v2`, before and after a release freezes the
   delegate.
 - **inbox v2, offline** — `ui/tests/inbox-v2.spec.ts`: address and label
@@ -135,7 +136,7 @@ re-asserts the folder state. In-session offline coverage is a separate, weaker r
 | Delete identity (confirm-modal + row removed) | manual | Open IdentifiersList, click 🗑 on an id-row, type alias verbatim, click Delete identity, confirm row disappears and `Identity::get_alias()` no longer returns it. Inbox + AFT contracts remain on-chain (no on-chain delete primitive). |
 | Delete identity refuses without exact alias match | manual | Open delete modal, type wrong alias, expect inline error "Type the alias exactly as shown to confirm." and no row removal. |
 | Delete identity while logged in clears active id | manual | Open inbox, navigate back to IdentifiersList, delete the currently-active identity, confirm app falls back to the identifiers list and active selection is cleared. |
-| Delete + regen identity (same alias) shows no old messages (#5) | fixme (iso) | iso: `delete + regen identity with same alias shows no old messages (#5)` — scaffolded but `test.fixme`; bleed mechanism not yet pinned (same-key on-chain inbox vs stale local cache). Resolve which, then enable. Tracked in #291. |
+| Delete + regen identity (same alias) shows no old messages (#5) | auto | iso state: `an identity made again under a deleted one's name shows none of its mail (#5)` (a new address; one inbox row and nothing in Sent, at once and after a reload) |
 | 3+ identities switch + sidebar fingerprint flips | auto (2 ids) / manual (3+) | offline: `fingerprint changes when switching identities` covers 2; 3+ via `cargo make dev-example` + create another + cycle |
 | Switcher in Settings (popover open/close + active row) | manual | Open Settings, click ident switcher button, click a non-active row, verify identity context flipped |
 
@@ -151,14 +152,14 @@ re-asserts the folder state. In-session offline coverage is a separate, weaker r
 | `verify_on_send` blocks unverified-contact send (toast) | manual | Enable "Require known key to send" (off by default), import a contact without ticking verify, Send → expect "Recipient is not verified" toast, no Sent row |
 | Edit / delete contact | manual | Open Contacts, click row, edit label / description, save; delete and confirm gone |
 | Self-card in Contacts (own identity) | manual | Confirm own identity surfaces in Contacts with "you" indicator (or absent — verify intended behavior) |
-| Contact import + reload + UpdateNotification stays sane (#198/#204) | auto | iso: `contact import + reload + UpdateNotification stays sane (#204)` |
+| Contact import + reload + UpdateNotification stays sane (#198/#204) | auto | iso state: `sent mail stays in Sent, not Drafts, across a reload (#286, #204)` (imports, reloads, then sends; no panic and no unplaced update); v0.2.x way, iso: `contact import + reload + UpdateNotification stays sane (#204)` |
 
 ### Inbox / message read flow
 
 | Behavior | Status | Test / recipe |
 |---|---|---|
 | Inbox row click opens detail | auto | offline: `opens an email and shows content` |
-| Click row stays as read (#106) | auto | iso: `multi-round + read + archive across nodes` |
+| Click row stays as read (#106) | auto | iso state: `read, archived and deleted mail stays so across a reload, and Reply finds a renamed sender (#113, #286, #289)`; v0.2.x way, iso: `multi-round + read + archive across nodes` |
 | Cards show timestamps + newest-first sort (#49) | auto | offline: `inbox cards show timestamps and sort newest-first` |
 | Detail header full timestamp | auto | offline: `detail header shows full timestamp` |
 | Detail verified badge (verif-known / verif-unknown / unverified) | auto | offline: `detail header shows verified badge for incoming message` |
@@ -200,7 +201,7 @@ standalone). All rows below are `auto`.
 | Auto-sign appends signature once (idempotent on resend) | manual | Settings → Auto-sign on, set signature, send, inspect Sent body for sig; Resend, confirm not duplicated |
 | Forward prefills blank recipient + Fwd: subject + quoted body | auto | offline: `Forward prefills blank recipient + Fwd: subject + quoted body` |
 | Reply prefills recipient + Re: subject + quoted body (#274B) | auto | offline: `Reply prefills recipient + Re: subject` (asserts quoted body since #274B). |
-| **#289 (FIXED):** reply resolves recipient when the sender was imported under a different local nickname | auto (rust) + auto (iso e2e) | `cargo test -p freenet-email-ui _289` — `reply_prefill_resolves_to_local_label_by_vk_289` (reply To resolves to the recipient's LOCAL label via the sender's verified VK), `reply_prefill_falls_back_to_display_name_without_vk_289` / `reply_prefill_falls_back_when_vk_not_a_contact_289` (fallback to display name with no/unknown VK), and `reply_prefill_ignores_unverified_sender_vk_289` (security: a forged `sender_vk` on an unsigned message is NOT trusted for addressing). Cross-node round trip: `live-node.spec.ts` → `reply resolves after add-from-message under a different nickname (#289)`. The `lookup` half is pinned by `address_book.rs::lookup_misses_when_contact_imported_under_different_nickname_289`. |
+| **#289 (FIXED):** reply resolves recipient when the sender was imported under a different local nickname | auto (rust) + auto (iso e2e) | `cargo test -p freenet-email-ui _289` — `reply_prefill_resolves_to_local_label_by_vk_289` (reply To resolves to the recipient's LOCAL label via the sender's verified VK), `reply_prefill_falls_back_to_display_name_without_vk_289` / `reply_prefill_falls_back_when_vk_not_a_contact_289` (fallback to display name with no/unknown VK), and `reply_prefill_ignores_unverified_sender_vk_289` (security: a forged `sender_vk` on an unsigned message is NOT trusted for addressing). Cross-node round trip: `live-state.spec.ts` → `read, archived and deleted mail stays so across a reload, and Reply finds a renamed sender (#113, #286, #289)` (the name is given when accepting the sender) and, the v0.2.x way, `live-node.spec.ts` → `reply resolves after add-from-message under a different nickname (#289)`. The `lookup` half is pinned by `address_book.rs::lookup_misses_when_contact_imported_under_different_nickname_289`. |
 | Resend prefills identical recipient/subject/body | auto | offline: `Resend prefills identical recipient/subject/body` |
 | Reply from Archive folder | manual | Archive a message, open it from Archive, click Reply, confirm prefill |
 | Empty body / no recipient → submit blocked or warns | manual | Compose, leave fields blank, click Send, observe behavior |
@@ -213,7 +214,7 @@ standalone). All rows below are `auto`.
 | Discard removes the draft | auto | offline: `Discard removes the draft` |
 | Send removes the draft | auto | offline: `Send removes the draft` |
 | Sent doesn't leak into Drafts, in-session (#107) | auto | offline: `Send removes the draft` (in-session only — does NOT reload). `repro-106-107.spec.ts` asserts the *draft persists*, not sent-vs-draft routing, and contains no reload. |
-| Sent stays in Sent / out of Drafts **across reload** | auto | iso: `sent message stays in Sent (not Drafts) across reload (#286)` — sends, reloads, asserts Sent row survives + Drafts count empty. Fixed by `spawn_forever` on the SaveSent delegate write (#286). |
+| Sent stays in Sent / out of Drafts **across reload** | auto | iso state: `sent mail stays in Sent, not Drafts, across a reload (#286, #204)`; v0.2.x way, iso: `sent message stays in Sent (not Drafts) across reload (#286)` — sends, reloads, asserts Sent row survives + Drafts count empty. Fixed by `spawn_forever` on the SaveSent delegate write (#286). |
 | Draft folder count badge | auto | offline: `draft folder count badge reflects pending drafts` |
 | Long typing burst → debounced delegate save | manual | Type 200+ chars rapidly, wait 1s, reload, confirm draft state |
 
@@ -235,7 +236,7 @@ standalone). All rows below are `auto`.
 |---|---|---|
 | Archive moves Inbox row to Archive folder | auto | offline: `Archive moves message from Inbox to Archive folder` |
 | Delete from Inbox does NOT create Archive entry (in-session) | auto | offline: `Delete from Inbox does not produce an Archive entry` (in-session only — no reload) |
-| Deleted message stays deleted **across reload** | auto | iso: `deleted message stays deleted across reload (#286)` — bob receives, deletes, reloads, asserts still gone (no resurrection from contract re-fetch). Carries the same-host core-relay quarantine. Fixed by `spawn_forever` on the DeleteMessage delegate write (#286). |
+| Deleted message stays deleted **across reload** | auto | iso state: `read, archived and deleted mail stays so across a reload, and Reply finds a renamed sender (#113, #286, #289)` (also: "Deleted" shows only once the node has it); v0.2.x way, iso: `deleted message stays deleted across reload (#286)` — bob receives, deletes, reloads, asserts still gone (no resurrection from contract re-fetch). Carries the same-host core-relay quarantine. Fixed by `spawn_forever` on the DeleteMessage delegate write (#286). |
 | Archive count badge | auto | offline: `Archive count badge reflects archived rows` |
 | Delete on archived row removes from Archive | auto | offline: `Delete on archived row removes it from Archive too` |
 | True unarchive (move back to Inbox) | blocked | Issue #60 — contract OwnerInsert not yet wired; UI button hidden |

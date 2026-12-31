@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
+  accepts,
   addContact,
   addressOf,
   app,
@@ -21,6 +22,7 @@ import {
   PEER_URL,
   pump,
   recordEvidence,
+  sees,
   send,
   settings,
   shareOf,
@@ -70,31 +72,6 @@ const NOTIFY_BOUND_MS = 120_000;
 const TAB_CLOSED_WAIT_MS = 1_100_000;
 
 test.describe.configure({ retries: 0 });
-
-/**
- * `subject` waits in the new-contacts queue; accept its sender. A sender who
- * is not a contact yet is saved under the name the form suggests.
- */
-async function accepts(page: Page, subject: string, contact = false) {
-  await settings(page);
-  const a = app(page);
-  const row = a.locator(`${tid(TID.fmV2QueueRow)}[data-title="${subject}"]`);
-  await expect(row, `${subject} is in the new-contacts queue`).toBeVisible({ timeout: 180_000 });
-  await row.locator(tid(TID.fmV2QueueAccept)).click();
-  if (!contact) {
-    await row.locator(tid(TID.fmV2QueueConfirm)).click();
-  }
-  await expect(row).toHaveCount(0, { timeout: 240_000 });
-  await expect(a.locator(tid(TID.fmV2Queue))).toContainText("Accepted");
-  await closeSettings(page);
-}
-
-async function sees(page: Page, subject: string) {
-  await expect(
-    app(page).locator(`${tid(TID.fmList)} article`, { hasText: subject }),
-    `${subject} is in the inbox`,
-  ).toBeVisible({ timeout: 180_000 });
-}
 
 /**
  * The recipient's inbox as `page` reads it: messages held undrained, and
