@@ -119,6 +119,8 @@ Bump it BEFORE running `scripts/release.sh`:
 # In Cargo.toml [workspace.package], set version = "<new>". Leave protocol/ and
 # wire-v1/ at their own fixed version: the frozen mail delegate's bytes depend on it.
 cargo update --workspace      # refreshes Cargo.lock
+# web-container has its own lockfile, which records the workspace version too
+cargo update --manifest-path contracts/web-container/Cargo.toml -p freenet-email-core
 git commit -am "chore: bump workspace version to <new>"
 git push
 ```

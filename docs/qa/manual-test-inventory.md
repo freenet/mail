@@ -28,7 +28,8 @@ manual gap by adding a test, flip status to `auto` and link the test.
   make test-e2e-real-node`, which builds the UI with `v1-transition`: its
   sends go the v0.2.x way. Cross-node send tests gated on
   `FREENET_LIVE_E2E_SEND=1`. It cannot run while the UI embeds a
-  frozen delegate, as it does since v0.3.0.
+  frozen delegate, as it does since v0.3.0: until its tests move to the suites
+  below, treat a row marked `auto` that cites only `iso:` as manual.
 - **iso state**: `ui/tests/live-state.spec.ts`, real-node tests that need no
   v0.2.x sending: creating an identity and its backup, a node holding its own
   inbox, drafts, settings and a rename across reloads and tabs, an identity

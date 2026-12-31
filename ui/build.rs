@@ -10,7 +10,7 @@
 //!    generation.
 //! 2. **Frozen artifacts.** The contract/delegate WASM the UI embeds via
 //!    `include_bytes!` / `include_str!` is committed under
-//!    `published-contract/wasm/v1/` (the exact bytes that shipped). Builds
+//!    `published-contract/wasm/` (the exact bytes that ship). Builds
 //!    never regenerate them; a missing file means a broken checkout, not a
 //!    missing build step.
 

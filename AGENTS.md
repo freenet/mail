@@ -536,7 +536,10 @@ container contract keeps its own pin in `contracts/facade/rust-toolchain.toml`
 (rustc 1.95.0), because its bytes are its stable URL and they depend on the
 compiler; rustup applies it to every cargo command run in that directory.
 Bump the root pin and the `dtolnay/rust-toolchain@` refs in
-`.github/workflows/` together. Bump the container pin only to deliberately
+`.github/workflows/` together. If a bump makes the frozen v2 checks in
+`check-drift` fail, keep the old compiler for `delegates/mail-delegate` and
+`contracts/inbox-v2` with a pin of their own; never regenerate the frozen
+files. Bump the container pin only to deliberately
 re-key the container contract.
 
 ### Running a Freenet node
@@ -1152,10 +1155,11 @@ does and also runs `ui/tests/live-state.spec.ts`, for whatever does not depend o
 the way of sending. One command runs the full pipeline:
 
 ```bash
-cargo make test-e2e-real-node
+cargo make test-e2e-inbox-v2     # while a frozen delegate is embedded, as now
+cargo make test-e2e-real-node    # only with an unfrozen v1-transition delegate
 ```
 
-This wipes any prior iso-node state, brings up gw + peer on free ports
+Each wipes any prior iso-node state, brings up gw + peer on free ports
 under `target/iso` (`FREENET_E2E_ROOT` and `FREENET_ISO_*` override them;
 CI uses `~/freenet-mail-iso`), publishes the webapp to the gw, then runs
 Playwright with
@@ -1164,13 +1168,13 @@ The harness only writes to a node it started: `run-isolated-nodes.sh`
 refuses any listener its pidfile does not name, and `publish-email-iso`
 runs its `check-ours` first. nova runs a production gateway on the old
 default ports, 7510 and 31338.
-The spec covers the send-via-address-book → AFT permission → inbox UPDATE
+`live-node.spec.ts` covers the send-via-address-book → AFT permission → inbox UPDATE
 round trip, replies, and sent and deleted mail across a reload.
 
 To leave the iso nodes up for inspection after the run:
 
 ```bash
-FREENET_E2E_KEEP=1 cargo make test-e2e-real-node
+FREENET_E2E_KEEP=1 cargo make test-e2e-inbox-v2
 cargo make iso-nodes-status
 cargo make iso-nodes-down   # when done
 ```

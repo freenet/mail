@@ -123,7 +123,9 @@ place of it:
    Files here can never change once merged. While the source is still changing,
    keep the build in `published-contract/candidate/` instead, which
    `scripts/check-release-delegate.sh` refuses to release, and move it when the
-   release is ready.
+   release is ready. `scripts/check-delegate-frozen.sh` and
+   `check-inbox-frozen.sh` compare the source with `v2`, so point the one you
+   are changing at that build in the same commit.
 4. Ship the migration that moves users' data from the old key to the new one
    in the same release.
 
