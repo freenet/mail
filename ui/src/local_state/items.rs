@@ -93,10 +93,13 @@ pub(crate) fn full_message_id(ciphertext: &[u8]) -> [u8; 16] {
     full
 }
 
+/// The 16-byte item id behind a message id this page handed out.
+pub(crate) fn full_id_of(id: MessageId) -> Option<[u8; 16]> {
+    FULL_IDS.with(|ids| ids.borrow().get(&id).copied())
+}
+
 fn full_id(id: MessageId) -> Result<[u8; 16], DynError> {
-    FULL_IDS
-        .with(|ids| ids.borrow().get(&id).copied())
-        .ok_or_else(|| format!("message {id} is not loaded").into())
+    full_id_of(id).ok_or_else(|| format!("message {id} is not loaded").into())
 }
 
 /// The identity that owns `alias`'s items: the address its state key names

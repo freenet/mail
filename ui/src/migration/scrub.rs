@@ -773,6 +773,35 @@ async fn attempt<S: MailStore, T: LegacyTransport>(
     Ok(Vec::new())
 }
 
+/// Whether every row that imported has its snapshot, and none is part done:
+/// from then on an imported item may be gone without reading as one that never
+/// arrived. Without scrub there are no snapshots, and nothing reads them.
+pub(crate) async fn recorded<S: MailStore>(store: &mut S, outcome: &WalkOutcome) -> bool {
+    recorded_in(store, outcome, BUILT_IN).await
+}
+
+pub(super) async fn recorded_in<S: MailStore>(
+    store: &mut S,
+    outcome: &WalkOutcome,
+    built_in: bool,
+) -> bool {
+    let Some(status) = outcome.status.as_ref().filter(|_| !outcome.unfinished()) else {
+        return false;
+    };
+    let Ok(ledger) = read_ledger(store).await else {
+        return false;
+    };
+    let lineage = super::lineage();
+    let pending = pending_walks(status, &lineage);
+    let mut resolved = lineage
+        .iter()
+        .filter(|e| !pending.contains_key(e.delegate_key.as_slice()))
+        .peekable();
+    // With none resolved nothing was imported, so there are no copies.
+    resolved.peek().is_some()
+        && resolved.all(|e| !built_in || ledger.snapshot_rows.contains_key(&e.generation))
+}
+
 /// Clear what can be cleared on this load, in a build that has scrub.
 pub(crate) async fn run<S: MailStore, T: LegacyTransport>(
     store: &mut S,

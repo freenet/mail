@@ -1784,6 +1784,7 @@ fn set_inbox_state(
     };
     drop(models);
     match pending {
+        Ok(pending) if pending.is_empty() => note_inbox_read(&inboxes, &key),
         Ok(pending) => spawn_decrypt(inboxes, key, pending),
         Err(e) => crate::log::error(format!("inbox {key}: bad state: {e}"), None),
     }
@@ -1802,6 +1803,7 @@ thread_local! {
 pub(crate) fn forget_inbox_states(addr: &freenet_mail_protocol::Addr) {
     SEEN_STATES.with(|s| s.borrow_mut().remove(addr));
     FLAGS_RECLAIMED.with(|r| r.borrow_mut().remove(addr));
+    crate::migration::copies::forget(addr);
 }
 
 /// Where a whole inbox state came from.
@@ -1987,6 +1989,21 @@ fn reclaim_flags_when_current(
 #[cfg(feature = "use-node")]
 const DECRYPT_RETRIES: u32 = 3;
 
+/// Inbox `key` has nothing left to decrypt: its messages can be joined with the
+/// copies v0.2.x saved of them ([`crate::migration::copies`]).
+#[cfg(feature = "use-node")]
+fn note_inbox_read(inboxes: &crate::app::InboxesData, key: &freenet_stdlib::prelude::ContractKey) {
+    let model = inboxes
+        .0
+        .peek()
+        .iter()
+        .find(|e| e.borrow().key == *key)
+        .cloned();
+    if let Some((model, identity)) = model.zip(crate::inbox::InboxModel::contract_identity(key)) {
+        crate::migration::copies::inbox_read(identity.addr, model);
+    }
+}
+
 /// Decrypt `pending` in the mail delegate and add the messages to inbox
 /// `key`. Runs in a task: the node loop delivers the delegate's answers, so
 /// it must never wait for one.
@@ -2019,6 +2036,8 @@ fn spawn_decrypt(
             match outcome {
                 Ok(decrypted) => {
                     model.borrow_mut().add_decrypted(decrypted);
+                    drop(models);
+                    note_inbox_read(&inboxes, &key);
                     return;
                 }
                 Err(e) => {
