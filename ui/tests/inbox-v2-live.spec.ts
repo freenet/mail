@@ -358,16 +358,6 @@ test("inbox v2 between two nodes", async ({ browser }) => {
     );
     const bobShare = await shareOf(peer, n.bob);
     await openIdentity(peer, n.bob);
-    for (const [who, alias] of [
-      [n.erin, n.erin],
-      ["fay", n.fay],
-    ]) {
-      const sent = await send(peer, who, `s0 to ${who}`);
-      await expect(sent).toHaveAttribute("data-delivered", "true");
-      await openIdentity(gw, alias);
-      await accepts(gw, `s0 to ${who}`);
-      await sees(gw, `s0 to ${who}`);
-    }
     const bob = await addressOf(peer);
     await openIdentity(gw, n.alice);
     const alice = await addressOf(gw);
@@ -392,6 +382,19 @@ test("inbox v2 between two nodes", async ({ browser }) => {
     out = await send(gw, "bob", "p2 by pass");
     await expect(out).toHaveText(/^Delivered to bob\./);
     await sees(peer, "p2 by pass");
+
+    // The two Bob imported get his mail (his address is a contact on their
+    // node already, which Alice added).
+    for (const [who, alias] of [
+      [n.erin, n.erin],
+      ["fay", n.fay],
+    ]) {
+      const sent = await send(peer, who, `s0 to ${who}`);
+      await expect(sent).toHaveAttribute("data-delivered", "true");
+      await openIdentity(gw, alias);
+      await accepts(gw, `s0 to ${who}`, true);
+      await sees(gw, `s0 to ${who}`);
+    }
 
     // 3. An invite: Carol's first message goes in by pass.
     await settings(peer);
