@@ -29,7 +29,9 @@
 
 use std::collections::BTreeSet;
 
-use freenet_mail_protocol::{Addr, Failure, FailureCode, ItemKind, ItemRef};
+use freenet_mail_protocol::{
+    Addr, Failure, FailureCode, ItemKind, ItemRef, MAX_ITEM_BYTES, MAX_RESPONSE_BYTES,
+};
 
 use crate::env::Env;
 
@@ -236,6 +238,21 @@ pub fn cap(kind: ItemKind) -> usize {
         ItemKind::InboxV2 => 1,
         ItemKind::IdentitySettings | ItemKind::GlobalSettings | ItemKind::MigrationJournal => 1,
         ItemKind::MigrationMarker => MAX_PREDECESSORS,
+    }
+}
+
+/// Room left in a response for its envelope around the payload.
+pub const RESPONSE_HEADROOM: usize = 16 * 1024;
+
+/// Largest body an item of `kind` may have. The inbox record is the
+/// delegate's own and holds lists with caps of their own: 4096 tombstones,
+/// 1024 strangers, 1024 strangers' passes, 1024 invites and 2048 contacts come
+/// to about 495,000 bytes. One that did not fit would stop every owner update,
+/// and so the drain. It still fits a response, so a page can read it.
+pub fn max_bytes(kind: ItemKind) -> usize {
+    match kind {
+        ItemKind::InboxV2 => MAX_RESPONSE_BYTES - RESPONSE_HEADROOM,
+        _ => MAX_ITEM_BYTES,
     }
 }
 

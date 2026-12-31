@@ -81,6 +81,9 @@ pub const CLOCK_LAG: u64 = 12 * 3600;
 pub const MAX_INVITES: usize = 1024;
 /// A republish signs a count for each, in one state.
 const _: () = assert!(MAX_INVITES <= w::MAX_USAGE);
+/// Contacts with a pass of this identity's: as many as a user can keep. It
+/// bounds the inbox record, which names each ([`crate::store::max_bytes`]).
+pub const MAX_CONTACT_PASSES: usize = crate::store::MAX_CONTACTS;
 /// Ledger entries one time advance looks at for pruning.
 pub const PRUNE_PER_CALL: usize = 64;
 /// What a send's `reseal_at` keeps in hand for clock skew and propagation.
@@ -962,6 +965,20 @@ fn contact_pass(
             established = e.reached_contact();
         }
     }
+    if !rec.issued.contains_key(&contact) && rec.issued.len() >= MAX_CONTACT_PASSES {
+        // By the inbox's own time, which a revocation must outlast.
+        let owner_time = rec.max_owner_time;
+        prune_ledger(s, me, &mut rec, owner_time, None, true)?;
+        // Saved whatever comes next, so it names no entry that is gone.
+        save(s, item(ItemKind::InboxV2, &me.addr, &[]), &rec, rec_gen)?;
+        rec_gen = record(s, &me.addr)?.0;
+        if rec.issued.len() >= MAX_CONTACT_PASSES {
+            return Err(fail(
+                FailureCode::CapReached,
+                "this identity has given as many contacts a pass as it may",
+            ));
+        }
+    }
     let (pass_id, mut e) = new_entry(me, &rec, Some(contact), PassClass::Contact, now, rng);
     e.established = established;
     new_ledger_entry(s, me, &mut rec, &pass_id, &e, now)?;
@@ -1065,6 +1082,7 @@ fn prune_ledger(
         {
             rec.issued.remove(&c);
             rec.due.remove(&c);
+            rec.absent_looks.remove(&c);
         }
     }
     Ok(())
@@ -1718,6 +1736,7 @@ fn revoke(
         && rec.issued.get(&contact) == Some(&key)
     {
         rec.due.remove(&contact);
+        rec.absent_looks.remove(&contact);
     }
     rec.issued.retain(|_, id| *id != key);
     Ok(sign_revocation(me, &key, e.max_expiry, rec.pass_epoch))
@@ -1918,10 +1937,23 @@ pub(crate) fn owner_update(
     if new_time.is_none() && rec.max_owner_time > held_time && rec.max_owner_time <= time_bound {
         new_time = Some(rec.max_owner_time);
     }
-    // The record keeps them until the network is seen to have the time that
-    // makes them needless: the update that carries it may be lost, and the
-    // next must not go out without them.
-    rec.tombstones = tombstones.clone();
+    // The record keeps them until the node's copy has the time that makes
+    // them needless: the update that carries it may be lost, and the next
+    // must not go out without them.
+    let earlier = std::mem::replace(&mut rec.tombstones, tombstones.clone());
+    if !from_node {
+        // A page's copy may have a time the network does not. What it is past
+        // stays in the record, not in this update, as far as there is room.
+        let mut past: Vec<(u64, B32)> = earlier
+            .into_iter()
+            .filter(|(id, t)| !in_window(t) && !dropped.contains(id))
+            .map(|(id, t)| (t, id))
+            .collect();
+        past.sort_unstable();
+        let room = w::MAX_TOMBSTONES.saturating_sub(rec.tombstones.len());
+        let newest = past.into_iter().rev().take(room);
+        rec.tombstones.extend(newest.map(|(t, id)| (id, t)));
+    }
     if let Some(t) = new_time {
         // The time goes out with these tombstones, so what it moves out of
         // the window needs none.
