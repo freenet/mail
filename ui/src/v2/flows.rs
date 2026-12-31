@@ -304,7 +304,7 @@ fn an_import_by_new_address_is_kept_and_reachable() {
         let r = block_on(contacts::resolve(addr)).unwrap();
         crate::app::address_book::Contact {
             local_alias: name.into(),
-            suggested_alias: None,
+            suggested_alias: Some("bob".into()),
             description: "from work".into(),
             ml_dsa_vk_bytes: r.vk,
             ml_kem_ek_bytes: r.kem_ek,
@@ -324,8 +324,32 @@ fn an_import_by_new_address_is_kept_and_reachable() {
     assert_eq!(&*kept.local_alias, "Imported Bob");
     assert!(kept.verified);
     assert_eq!(contacts::recipient_addr("Imported Bob"), Some(b));
+    assert_eq!(
+        kept.suggested_alias, None,
+        "a label is not a name to route by"
+    );
     let stored = block_on(crate::app::contact_store::load_all()).unwrap();
     assert!(stored.contains(&kept));
+    // Again, with no tick and no description: neither is lost, nor the v0.2.x
+    // inbox a carried-over contact is also known by.
+    let carried = crate::app::address_book::Contact {
+        inbox_wasm_hash: None,
+        ..kept.clone()
+    };
+    crate::app::address_book::insert_contact(carried.clone()).unwrap();
+    let again = crate::app::address_book::Contact {
+        verified: false,
+        description: String::new(),
+        ..read(b, "Imported Bob")
+    };
+    import(again, "bob").unwrap();
+    assert_eq!(contacts::by_addr(&b), Some(carried));
+    // Another encryption key is not the same contact.
+    let forged = crate::app::address_book::Contact {
+        ml_kem_ek_bytes: vec![7; 1184],
+        ..read(b, "Imported Bob")
+    };
+    assert!(import(forged, "bob").is_err());
     let label = |vk: &[u8]| crate::app::contact_store::v2_notes(vk).map(|n| n.label);
     assert_eq!(label(&kept.ml_dsa_vk_bytes), Some(Some("bob".into())));
 

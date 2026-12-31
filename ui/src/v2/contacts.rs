@@ -353,18 +353,33 @@ pub(crate) async fn add(identity: Addr, input: &str, petname: &str) -> Result<Ad
 }
 
 /// Keep `contact`, which the Import form read from the inbox at its new
-/// address, whose owner suggests `label`. Like an import by a v0.2.x address,
-/// it takes the name typed, and importing a contact again under its own name
-/// replaces what is kept about it.
+/// address, whose owner suggests `label`: cosmetic, so never a name mail is
+/// routed by. Importing a contact again under its own name adds to what is
+/// kept about it: a tick or a description, never less.
 pub(crate) fn import(contact: Contact, label: Option<String>) -> Result<(), String> {
     import_with(contact, label, contact_store::save_in_background)
 }
 
 pub(super) fn import_with(
-    contact: Contact,
+    mut contact: Contact,
     label: Option<String>,
     persist: impl FnOnce(Contact),
 ) -> Result<(), String> {
+    contact.suggested_alias = None;
+    // Only the same contact, both keys: `insert_contact` refuses the rest.
+    let held = address_book::contact_by_vk(&contact.ml_dsa_vk_bytes).filter(|h| {
+        h.local_alias == contact.local_alias && h.ml_kem_ek_bytes == contact.ml_kem_ek_bytes
+    });
+    if let Some(held) = held {
+        contact = Contact {
+            verified: held.verified || contact.verified,
+            description: match contact.description.as_str() {
+                "" => held.description,
+                _ => contact.description,
+            },
+            ..held
+        };
+    }
     address_book::insert_contact(contact.clone())?;
     // Only once it is in the address book, and before it is stored: the notes
     // are stored with it.

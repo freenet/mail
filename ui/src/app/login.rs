@@ -2562,6 +2562,7 @@ pub(super) fn ImportContactForm() -> Element {
 
     let mut import_contact_form = use_context::<Signal<ImportContact>>();
     let mut login_controller = use_context::<Signal<LoginController>>();
+    let mut ab_gen = use_context::<crate::app::AddressBookGen>();
     let actions = use_coroutine_handle::<NodeAction>();
 
     let mut paste_text = use_signal(String::new);
@@ -2698,6 +2699,8 @@ pub(super) fn ImportContactForm() -> Element {
         error_msg.set(String::new());
         fingerprint_words.set(None);
         fetched_keys.set(None);
+        // The tick is for the words of the address it was given for.
+        verified.set(false);
         by_new_address.set(false);
         let edit = *edits.peek() + 1;
         edits.set(edit);
@@ -2757,7 +2760,12 @@ pub(super) fn ImportContactForm() -> Element {
             return;
         }
 
-        match crate::app::address_book::ContactCard::decode(addr_input) {
+        // A v0.2.x address on one line with its verify words is read too.
+        let old_address = match &parsed {
+            Ok(crate::address::Recipient::Legacy { id, .. }) => bs58::encode(id).into_string(),
+            _ => addr_input.to_string(),
+        };
+        match crate::app::address_book::ContactCard::decode(&old_address) {
             Ok(card) => {
                 // Preserve the sender's advertised alias regardless of
                 // whether the user keeps or overrides it as local_alias.
@@ -3096,7 +3104,12 @@ pub(super) fn ImportContactForm() -> Element {
                                     error_msg.set(format!("The contact wasn't saved: {e}."));
                                     return;
                                 }
+                                // Redraw what shows contacts, as
+                                // `NodeAction::CreateContact` does: the
+                                // identity list, and Settings and messages.
                                 login_controller.write().updated = true;
+                                let prev = *ab_gen.0.peek();
+                                ab_gen.0.set(prev.wrapping_add(1));
                             } else {
                                 actions.send(NodeAction::CreateContact { contact });
                             }

@@ -565,10 +565,10 @@ test.describe("Inbox v2 (offline)", () => {
     const errors = watchConsole(page);
     await page.goto("/");
     await waitForApp(page);
-    // Two people to add. Their identities are deleted once shared, so they
+    // Three people to add. Their identities are deleted once shared, so they
     // are not the page's own; their inboxes stay in the page's network.
     const shared: Record<string, string> = {};
-    for (const alias of ["erin", "fay"]) {
+    for (const alias of ["erin", "fay", "gus"]) {
       await createIdentity(page, alias);
       await selectIdentity(page, alias);
       await myAddress(page);
@@ -595,8 +595,13 @@ test.describe("Inbox v2 (offline)", () => {
     const paste = form.locator("textarea");
     await paste.fill(shared.fay);
     await expect(name).toHaveValue("fay");
-    // Another address in the field: the name filled in goes with the old one.
+    const tick = form.locator(`${tid(TID.fmVerifyCheck)} input`);
+    await form.locator(tid(TID.fmVerifyCheck)).click();
+    await expect(tick).toBeChecked();
+    // Another address in the field: the name filled in and the tick, which
+    // were for the one before, go with it.
     await paste.fill(shared.erin);
+    await expect(tick).not.toBeChecked();
     await expect(name).toHaveValue("erin");
     const words = form.locator(`${tid(TID.fmImportFp)} .verify-word .w`);
     await expect(words).toHaveCount(6);
@@ -610,13 +615,26 @@ test.describe("Inbox v2 (offline)", () => {
     await paste.fill(shared.erin);
     await form.locator(tid(TID.fmImportSubmit)).click();
     await expect(form).toHaveCount(0);
-    await expect(page.locator('[data-testid="contact-row"][data-alias="erin"]')).toBeVisible();
+    const erin = page.locator('[data-testid="contact-row"][data-alias="erin"]');
+    await expect(erin).toBeVisible();
+    await expect(erin.locator('[data-testid="contact-verify-badge"]')).toContainText("⚠");
+
+    // Import from Settings, Contacts: the list there shows it at once.
+    await selectIdentity(page, "address1");
+    await openNav(page);
+    await page.locator('[data-testid="fm-sidebar-contacts"]').click();
+    await page.locator(tid(TID.fmContactsImportBtn)).click();
+    await paste.fill(shared.gus);
+    await expect(words).toHaveCount(6);
+    await form.locator(tid(TID.fmImportSubmit)).click();
+    await expect(form).toHaveCount(0);
+    await expect(page.locator(".fm-contact-row .alias", { hasText: "gus" })).toBeVisible();
+    await closeSettings(page);
 
     // Add a contact, a one-line field: a paste loses its line break there.
-    await selectIdentity(page, "address1");
     await expect(await addContact(page, shared.fay)).toContainText("Added fay");
     await closeSettings(page);
-    for (const who of ["erin", "fay"]) {
+    for (const who of ["erin", "fay", "gus"]) {
       await expect(await send(page, who, `to ${who}`)).toHaveAttribute("data-delivered", "true");
     }
     expect(errors).toEqual([]);

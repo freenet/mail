@@ -6,7 +6,7 @@ import { TID } from "./testids";
 
 // Inbox v2 between two real nodes, the gateway and the peer of the harness
 // (`cargo make test-e2e-inbox-v2`, which publishes this build to them).
-// Alice, Carol and Dave live on the gateway, Bob on the peer, so every
+// Alice, Carol, Dave, Erin and Fay live on the gateway, Bob on the peer, so every
 // message crosses the network:
 //
 //  * what Share gives, whole, in both forms on the other node: "Add a contact"
