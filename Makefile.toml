@@ -1217,6 +1217,7 @@ cd "$ROOT/ui/tests" && \
     FREENET_EMAIL_BASE_URL="$BASE_URL" \
     FREENET_ISO_GW_PORT="$GW_PORT" \
     FREENET_ISO_PEER_PORT="$FREENET_ISO_PEER_PORT" \
+    FREENET_ISO_GW_LOG_DIR="$ISO_ROOT/gw/logs" \
     FREENET_ISO_PEER_LOG_DIR="$ISO_ROOT/peer/logs" \
     npx playwright test inbox-v2-live.spec.ts live-state.spec.ts --workers=1 --project=chromium ${extra_args[@]+"${extra_args[@]}"}
 '''

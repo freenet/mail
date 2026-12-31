@@ -992,7 +992,7 @@ test.describe("Drafts folder (#47a)", () => {
 // regress silently. Offline mode's coroutine handles CreateContact /
 // DeleteContact only — CreateIdentity is dropped — so the assertions stop
 // at the UI surface (form → reveal → dismiss). The actual identity
-// commit + delegate roundtrip is exercised by `live-node.spec.ts`.
+// commit + delegate roundtrip is exercised by `live-state.spec.ts`.
 
 test.describe("Create-alias reveal stage (#52)", () => {
   test("form → Generate shows six-word fingerprint + amber nudge", async ({
@@ -2360,7 +2360,7 @@ test.describe("Sent folder (#47b)", () => {
 
 // Issue #32 — rename own identity. Delete+create with same key at the
 // UI layer. Offline mode handles the action by relabelling ALIASES;
-// the use-node delegate round-trip is exercised by live-node.spec.ts.
+// the use-node delegate round-trip is exercised by live-state.spec.ts.
 test.describe("Rename identity (#32)", () => {
   test("renames an id-row in place and surfaces the new alias", async ({
     page,

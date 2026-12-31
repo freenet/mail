@@ -217,18 +217,15 @@ The production webapp is a `use-node` build and can only do
 user-facing work (create an identity, send a message, receive a
 message) when attached to a real Freenet node that has the inbox,
 AFT, and identity-management contracts published. Exercising that
-flow requires spinning up a disposable `freenet local` node alongside
-the test, which is out of scope for `smoke-test-production.sh`.
+flow requires spinning up disposable nodes alongside the test, which is out of scope for `smoke-test-production.sh`.
 
 There are two ways to cover the real round trip:
 
-1. **Automated**: `cargo make test-ui-live` runs
-   `ui/tests/live-node.spec.ts` against a fresh `freenet local` node
-   with a disposable data directory. This exercises real RSA keygen,
-   real inbox contract puts, real AFT token burn, and real decrypted
-   message delivery between two identities in a single browser
-   session. Safe to run on every CI build because it's fully
-   isolated from the real network.
+1. **Automated**: `cargo make test-e2e-inbox-v2` runs
+   `ui/tests/inbox-v2-live.spec.ts` and `ui/tests/live-state.spec.ts`
+   against two fresh nodes, isolated from the real network. This exercises
+   real key generation, real contract puts, and real mail between
+   identities on different nodes.
 2. **Manual**: the 7-step checklist in AGENTS.md §"End-to-end
    testing", run against a real `freenet network` node. This is the
    canonical acceptance gate for a real release.

@@ -10,8 +10,8 @@ on:
   push:
     tags:
       - 'v*'
-  # #204(D): run on every PR. Cost is ~$0.004/run on ubicloud-standard-8,
-  # 3-4 min wall-clock, and this is the only suite that exercises real
+  # #204(D): run on every PR. Cost is a few cents a run on
+  # ubicloud-standard-8, and these are the only suites that exercise real
   # WebSocket / real AFT / real cross-peer UPDATE. The offline Playwright
   # suite catches UI regressions but cannot catch wire-level bugs like
   # #198 (UpdateNotification on contact's primed inbox) or
@@ -179,7 +179,7 @@ jobs:
           FREENET_E2E_KEEP: '1'
 
       - name: Run real-node E2E, sending as a release does
-        # Always, so it is known to work before the freeze leaves only this.
+        # Before the freeze too, so it is known to work when only this is left.
         run: cargo make test-e2e-inbox-v2
         env:
           # Don't tear down on failure — uploads below capture state.

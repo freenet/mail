@@ -1764,7 +1764,7 @@ fn set_inbox_state(
     source: StateSource,
 ) {
     use crate::inbox::InboxModel;
-    // Release-visible: the live-node suite reads it as proof the node holds
+    // Release-visible: the real-node suites read it as proof the node holds
     // this identity's inbox (#288 self-heal).
     crate::log::info(format!(
         "own inbox state loaded (key={key}, alias=`{}`)",
@@ -3025,9 +3025,7 @@ pub(crate) async fn node_comms(
                     _ => {
                         match token_rec_to_id.remove(&key) {
                             Some(identity) => {
-                                // is a AFT record contract. Release-visible:
-                                // the live-node suite reads it as proof the
-                                // node holds this identity's AFT record (#288).
+                                // is a AFT record contract.
                                 crate::log::info(format!(
                                     "own AFT record loaded (key={key}, alias=`{}`)",
                                     identity.alias

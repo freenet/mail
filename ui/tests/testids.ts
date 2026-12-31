@@ -98,6 +98,9 @@ interface TestIds {
   fmSettingsBackup: string;
   fmSettingsBackupBanner: string;
   fmSettingsRevokeExport: string;
+  fmSettingsBtn: string;
+  fmSettingsNavItem: string;
+  fmSettingsBack: string;
   fmIdRow: string;
   fmIdOpen: string;
   fmIdCreate: string;

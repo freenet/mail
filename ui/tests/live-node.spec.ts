@@ -70,15 +70,12 @@ test.describe.configure({ retries: 0 });
 // same iso net — without per-test suffixes, test 2's "alice" creation
 // hits `Identity::get_alias` Some-branch (alias already registered),
 // `pending` never sets, and `fm-create-confirm` never renders.
-const ALIAS_T1_ALICE = "alice1";
 const ALIAS_T2_ALICE = "alice2";
 const ALIAS_T2_BOB = "bob2";
 const ALIAS_T3_ALICE = "alice3";
 const ALIAS_T3_BOB = "bob3";
 const ALIAS_T4_ALICE = "alice4";
 const ALIAS_T4_BOB = "bob4";
-const ALIAS_T5_ALICE = "alice5";
-const ALIAS_T5_BOB = "bob5";
 const ALIAS_T6_ALICE = "alice6";
 const ALIAS_T6_BOB = "bob6";
 const ALIAS_T7_ALICE = "alice7";
@@ -89,14 +86,10 @@ const ALIAS_T9_ALICE = "alice9";
 const ALIAS_T9_BOB = "bob9";
 // #289 reply-after-add-from-message: distinct from every other test's pair so
 // the identities created here don't already exist on the shared iso node when
-// another test (e.g. #157, which owns alice5/bob5) creates its own — a
-// pre-existing identity boots the app into the mailbox with no create button.
+// another test creates its own — a pre-existing identity boots the app into the
+// mailbox with no create button.
 const ALIAS_T10_ALICE = "alice10";
 const ALIAS_T10_BOB = "bob10";
-// #288 own-inbox holding regression: distinct alias so the node hasn't
-// already cached this inbox from an earlier test (which would mask the
-// subscribe-before-get bug — the contract would already be locally held).
-const ALIAS_T11_BOB = "bob11";
 
 test.describe("Live node E2E", () => {
   test.skip(
@@ -127,221 +120,6 @@ test.describe("Live node E2E", () => {
   // with retries: 0, so the config's `trace: "on-first-retry"` never fires.
   test.afterEach(async ({ browser }, testInfo) => {
     await attachEvidence(browser, testInfo);
-  });
-
-  test("create identity → reload persists → drives permission flow", async ({
-    page,
-  }) => {
-    // Pump permission responses in the background: any time the gateway
-    // surfaces a pending nonce, auto-click index 0 (the "allow" button).
-    // Ends when the test scope ends.
-    const stopPermissionPump = startPermissionPump();
-
-    try {
-      await page.goto("");
-
-      const app = page.frameLocator("iframe#app");
-      await expect(
-        app.locator(".brand-name").first(),
-        "APP_NAME brand block",
-      ).toContainText(APP_NAME, { timeout: 60_000 });
-
-      // ── Step 1: create identity ─────────────────────────────────────
-      // Pre-login first-run shows two action-cards. Click the create one,
-      // which lands on the alias-input form; the legacy "John Smith"
-      // placeholder is replaced with `e.g. mira`.
-      await app.locator('[data-testid="fm-id-create"]').click();
-      await app
-        .locator('[data-testid="fm-create-alias-input"]')
-        .fill(ALIAS_T1_ALICE);
-      // Form stage's "Generate" button → reveal stage → "Continue to inbox".
-      await app.locator('[data-testid="fm-create-submit"]').click();
-      await app.locator('[data-testid="fm-create-confirm"]').click();
-
-      // Regression for #76: identity must appear without a manual
-      // reload. PR #88 fixed `LoginController.updated` not firing on
-      // CreateIdentity. The reload-tolerant fallback this test used
-      // to carry hid the bug — assert directly that alice is visible
-      // within the first-run keygen + delegate round-trip window.
-      const alice = app.locator(
-        `[data-testid="fm-id-row"][data-alias="${ALIAS_T1_ALICE}"]`,
-      );
-      await expect(
-        alice,
-        "identity must appear without reload (regression for #76)",
-      ).toBeVisible({ timeout: 30_000 });
-
-      // ── Step 2: reload-persistence (covers PR #37) ────────────────
-      await page.reload();
-      const appAfterReload = page.frameLocator("iframe#app");
-      await expect(
-        appAfterReload.locator(".brand-name").first(),
-        "app re-mounts after reload",
-      ).toContainText(APP_NAME, { timeout: 60_000 });
-      await expect(
-        appAfterReload.locator(
-          `[data-testid="fm-id-row"][data-alias="${ALIAS_T1_ALICE}"]`,
-        ),
-        "identity persists across reload",
-      ).toBeVisible({ timeout: 30_000 });
-
-      // ── Step 3: the identity was created by the mail delegate ─────
-      // The page holds no seeds, so the identity that survived the reload
-      // above can only live in the unified mail delegate. Prove that
-      // delegate's own code ran on this node: the first time a node runs a
-      // delegate it compiles the module and logs "Module cache miss —
-      // compiling" with the code hash (info level, freenet >= 0.2.151).
-      // Fresh iso nodes start with an empty module cache, so the line is
-      // always there, and it names exactly the candidate the UI embeds.
-      // (A UI `log::info` line would not do: in the browser it goes to the
-      // console only, never to the gateway log.)
-      const candidateHash = fs
-        .readFileSync(
-          path.join(
-            __dirname,
-            "..",
-            "..",
-            "published-contract",
-            "candidate",
-            "mail_delegate_code_hash",
-          ),
-          "utf8",
-        )
-        .trim();
-      expect(candidateHash, "candidate code hash is committed").not.toBe("");
-      await expect
-        .poll(
-          () =>
-            logHasLineWith(GW_LOG_DIR, ["Module cache miss", candidateHash]),
-          {
-            message:
-              "expected the gateway to compile and run the mail delegate " +
-              `(code hash ${candidateHash})`,
-            timeout: 30_000,
-          },
-        )
-        .toBe(true);
-
-      // ── Step 4: regression for #78 (Init/CreateIdentity race) ─────
-      // The lazy-init delegate fix (6757631) treats a missing secret
-      // as `IdentityManagement::default()`, so a CreateIdentity that
-      // wins the race against Init must NOT log `secret not found`
-      // anymore. Symptom on regression: identity appears to commit
-      // but then doesn't persist; gateway log is the canonical
-      // signal.
-      expect(
-        grepLog(/secret not found/),
-        "no `secret not found` (regression for #78 — Init/CreateIdentity race)",
-      ).toBe(false);
-
-      // ── Step 5: regression for #77 (export download blocked) ──────
-      // freenet-core#4008 (`allow-downloads` in iframe sandbox) shipped
-      // in v0.2.54. PR #194 then moved the actual download to a
-      // shell-page proxy: the sandboxed app-frame has an opaque origin
-      // and `<a download>` either silently fails (Firefox) or saves
-      // unreachably (Chrome). Inside the iframe the app posts the
-      // payload to the parent shell via `__freenet_shell__: true,
-      // type: "download"`; the gateway shell page does the actual
-      // download from its own origin (handler in freenet-core
-      // path_handlers.rs).
-      //
-      // Asserting `page.waitForEvent("download")` is brittle here —
-      // depends on which frame fires the event under the shell-proxy
-      // path. The contract that PR #194 ships is the postMessage
-      // payload itself, so assert on that instead. Install the listener
-      // on the shell page BEFORE the click so we don't race the post.
-      // Two-step pattern: install captures the next matching message on
-      // `window.__fm_proxy_download__`; await polls for it.
-      //
-      // Since the copyable-recovery-key change the "↓" button opens the
-      // backup panel instead of downloading at once: the download is the
-      // panel's secondary "Download as .txt" action, carrying the
-      // `fmail-key-1:` recovery key as text/plain rather than JSON.
-      await page.evaluate(() => {
-        const w = window as unknown as { __fm_proxy_download__?: unknown };
-        w.__fm_proxy_download__ = undefined;
-        window.addEventListener("message", function handler(ev: MessageEvent) {
-          const data = ev.data as Record<string, unknown> | null;
-          if (!data || typeof data !== "object") return;
-          if (data.__freenet_shell__ !== true || data.type !== "download")
-            return;
-          window.removeEventListener("message", handler);
-          let text = "";
-          try {
-            text = typeof data.base64 === "string" ? atob(data.base64) : "";
-          } catch {
-            text = "";
-          }
-          w.__fm_proxy_download__ = {
-            filename: String(data.filename ?? ""),
-            mimeType: String(data.mimeType ?? ""),
-            text,
-          };
-        });
-      });
-      await appAfterReload
-        .locator(
-          `[data-testid="fm-id-row"][data-alias="${ALIAS_T1_ALICE}"] [data-testid="fm-id-backup"]`,
-        )
-        .click();
-      const backupPanel = appAfterReload.locator('[data-testid="fm-backup-panel"]');
-      await expect(backupPanel, "backup panel opens from the row").toBeVisible();
-
-      // Copy inside the real sandboxed iframe. Either the browser
-      // confirms ("Copied.") or the shell proxy took it (unconfirmed);
-      // what must never happen is a claimed success that failed, so a
-      // visible "Couldn't copy" is the only failing outcome.
-      await backupPanel.locator('[data-testid="fm-backup-copy"]').click();
-      await expect(
-        backupPanel.locator('[data-testid="fm-backup-status"]'),
-        "copy reports an outcome",
-      ).toContainText(/Copied\.|Sent to your clipboard through Freenet/);
-      await expect(
-        backupPanel.locator('[data-testid="fm-backup-status"]'),
-      ).not.toContainText("Couldn't copy");
-
-      await backupPanel.locator('[data-testid="fm-backup-download"]').click();
-      const proxyMessage = await page
-        .waitForFunction(
-          () => {
-            const w = window as unknown as { __fm_proxy_download__?: unknown };
-            return w.__fm_proxy_download__;
-          },
-          undefined,
-          { timeout: 10_000 },
-        )
-        .then(
-          (handle) =>
-            handle.jsonValue() as Promise<{
-              filename: string;
-              mimeType: string;
-              text: string;
-            }>,
-        );
-      expect(
-        proxyMessage.filename,
-        "backup filename matches freenet-identity-<alias>.txt (regression for #77)",
-      ).toMatch(/freenet-identity-.+\.txt/);
-      expect(proxyMessage.mimeType, "backup proxied as text/plain").toBe(
-        "text/plain",
-      );
-      expect(
-        proxyMessage.text.trim(),
-        "downloaded file is the one-line recovery key",
-      ).toMatch(/^fmail-key-1:[1-9A-HJ-NP-Za-km-z]+$/);
-
-      // Only the explicit confirmation marks the identity as backed up.
-      await backupPanel.locator('[data-testid="fm-backup-saved"]').click();
-      await expect(
-        backupPanel.locator('[data-testid="fm-backup-saved-note"]'),
-      ).toBeVisible();
-      await appAfterReload
-        .locator('[data-testid="fm-backup-modal"]')
-        .getByRole("button", { name: "Close", exact: true })
-        .click();
-    } finally {
-      stopPermissionPump();
-    }
   });
 
   // Cross-node send: alice on gw (7510), bob on peer (7511). Each
@@ -548,92 +326,6 @@ test.describe("Live node E2E", () => {
       await aliceCtx.close().catch(() => {});
       await bobCtx.close().catch(() => {});
       stopGwPump();
-      stopPeerPump();
-    }
-  });
-
-  // Regression for #288: a node must hold (subscribe to) its OWN inbox.
-  //
-  // The bug: identity load issued a bare `ContractRequest::Subscribe` for
-  // the inbox before any GET. The node rejects a Subscribe for a contract
-  // it doesn't already hold ("contract WASM not cached locally"), so the
-  // owner never cached its own inbox — it rendered empty and, because no
-  // peer held it either, every cross-node GET returned NotFound (recipients
-  // couldn't fetch the inbox at all). Fix: load via GET-with-subscribe so
-  // the node fetches state AND registers as a holder/subscriber in one op.
-  //
-  // The signal is node-local and precedes any send, so this test only
-  // creates an identity on the peer and inspects the peer log. The gate:
-  //   - NEGATIVE: peer log must NOT contain a `Rejecting SUBSCRIBE … not
-  //     cached locally` for bob's inbox (the exact broken symptom).
-  //   - POSITIVE: bob opens his own inbox and the app does not surface a
-  //     `ContractResponse(NotFound)` for it in the console.
-  test("node holds its own inbox — no subscribe-before-get reject (#288)", async ({
-    browser,
-  }) => {
-    test.skip(
-      !PEER_BASE_URL,
-      "requires FREENET_EMAIL_BASE_URL to include the contract id",
-    );
-    const stopPeerPump = startPermissionPump(ISO_PEER_ORIGIN);
-    const bobCtx = await browser.newContext();
-    const bobPage = await bobCtx.newPage();
-    // Capture console so a NotFound for bob's own inbox is observable
-    // (the exact error the live browser repro showed under the bug).
-    const consoleErrors: string[] = [];
-    bobPage.on("console", (msg) => {
-      if (msg.type() === "error") consoleErrors.push(msg.text());
-    });
-
-    try {
-      await bobPage.goto(PEER_BASE_URL);
-      await createIdentity(bobPage, ALIAS_T11_BOB);
-
-      // The load path must NOT bare-Subscribe before GET. On regression the
-      // peer logs `Rejecting SUBSCRIBE: contract WASM not cached locally`.
-      // Poll a little — load is async after the identity row appears.
-      const sawReject = await (async () => {
-        const deadline = Date.now() + 20_000;
-        const re =
-          /Rejecting SUBSCRIBE: contract WASM not cached locally|Cannot subscribe to contract .*: contract WASM\/parameters not cached locally/;
-        while (Date.now() < deadline) {
-          if (grepPeerLog(re)) return true;
-          await new Promise((r) => setTimeout(r, 1_000));
-        }
-        return grepPeerLog(re);
-      })();
-      expect(
-        sawReject,
-        "peer must NOT reject a subscribe-before-get for the inbox (regression for #288)",
-      ).toBe(false);
-
-      // Bob opens his own inbox. The shell renders regardless (identity is
-      // local); the gate is that no NotFound for his inbox fires — i.e. the
-      // GET-with-subscribe actually resolved against a held contract.
-      const bobApp = bobPage.frameLocator("iframe#app");
-      await bobApp
-        .locator(
-          `[data-testid="fm-id-row"][data-alias="${ALIAS_T11_BOB}"] [data-testid="fm-id-open"]`,
-        )
-        .first()
-        .click();
-      await expect(
-        bobApp.locator('[data-testid="fm-compose-btn"]'),
-        "bob's mailbox mounts (compose button visible)",
-      ).toBeVisible({ timeout: 30_000 });
-
-      // Allow the inbox GET round trip to settle, then assert no NotFound
-      // for the inbox surfaced in the console.
-      await bobPage.waitForTimeout(5_000);
-      const notFound = consoleErrors.filter((t) =>
-        /ContractResponse\(NotFound/.test(t),
-      );
-      expect(
-        notFound,
-        `bob's own inbox must not GET NotFound (regression for #288). errors: ${notFound.join(" | ")}`,
-      ).toEqual([]);
-    } finally {
-      await bobCtx.close().catch(() => {});
       stopPeerPump();
     }
   });
@@ -1408,131 +1100,6 @@ test.describe("Live node E2E", () => {
       await bobCtx.close().catch(() => {});
       stopGwPump();
       stopPeerPump();
-    }
-  });
-
-  // #157 / #180 regression: turning on the verified-sender bypass
-  // toggle in Settings → AFT must dispatch a signed `ModifySettings`
-  // delta to the inbox contract — without it the change is local-only
-  // and senders keep paying the AFT cost. The bypass itself is a
-  // recipient-side policy; this test exercises the ON path's wire
-  // dispatch:
-  //   1. Alice creates an identity, imports bob as a verified contact
-  //   2. Alice opens her inbox + Settings → AFT
-  //   3. Alice flicks the verified-skip toggle ON
-  //   4. The webapp emits `UpdateVerifiedBypass dispatched … allow=true`
-  //      (signed ModifySettings → inbox contract) and the toggle's
-  //      `data-state` flips to "on"
-  // Sender-side cost-avoidance (bob sends without minting + alice
-  // receives) is a separate test gated on AFT cap configurability
-  // (#85 / #179) — once those land, an inverted assertion can verify
-  // the bypass actually frees sends through a depleted cap.
-  test("verified-skip toggle dispatches ModifySettings + flips state (#157)", async ({
-    page,
-  }) => {
-    const stopPermissionPump = startPermissionPump();
-    let bypassDispatched = false;
-    page.on("console", (m) => {
-      if (
-        /UpdateVerifiedBypass dispatched for `.+` allow=true \(#157\)/.test(
-          m.text(),
-        )
-      ) {
-        bypassDispatched = true;
-      }
-    });
-
-    try {
-      await page.goto("");
-      const app = page.frameLocator("iframe#app");
-      await expect(app.locator(".brand-name").first()).toContainText(APP_NAME, {
-        timeout: 60_000,
-      });
-
-      // Create alice + import bob (synthetic contact card — we don't
-      // need a real second peer for this test, just an entry whose VK
-      // alice's settings can list as verified).
-      await createIdentity(page, ALIAS_T5_ALICE);
-
-      // Generate bob's share card by spinning a second browser context
-      // long enough to read his bs58 inbox address. The actual cross-
-      // node send + receive isn't exercised here; we just need bob's
-      // VK in alice's verified-senders set.
-      const bobCtx = await page.context().browser()!.newContext();
-      try {
-        const bobPage = await bobCtx.newPage();
-        await bobPage.goto(PEER_BASE_URL);
-        await createIdentity(bobPage, ALIAS_T5_BOB);
-        const bobApp = bobPage.frameLocator("iframe#app");
-        await bobApp
-          .locator(
-            `[data-testid="fm-id-row"][data-alias="${ALIAS_T5_BOB}"] [data-testid="fm-id-share"]`,
-          )
-          .click();
-        const bobShare = bobApp.locator('[data-testid="fm-share-modal"]');
-        await bobShare.waitFor({ timeout: 5_000 });
-        const bobCard = (await bobShare.getAttribute("data-share-text")) ?? "";
-        expect(bobCard).toMatch(/^[1-9A-HJ-NP-Za-km-z]{43,44}\nverify: /);
-
-        // Alice imports bob (verified).
-        await app.locator('[data-testid="fm-contact-import"]').click();
-        await app
-          .locator('[data-testid="fm-import-contact-modal"] textarea')
-          .fill(bobCard);
-        await app
-          .locator('input[placeholder="e.g. Alice (work)"]')
-          .fill(ALIAS_T5_BOB);
-        const verifyCheck = app.locator('[data-testid="fm-verify-check"]');
-        // Post-#249 the verify-check renders after the import-time Get
-        // on bob's inbox returns.
-        await verifyCheck.waitFor({ timeout: 30_000 });
-        await verifyCheck.click();
-        await app.locator('[data-testid="fm-import-submit"]').click();
-        await expect(
-          app.locator(
-            `[data-testid="contact-row"][data-alias="${ALIAS_T5_BOB}"]`,
-          ),
-          "bob5 imported as verified contact",
-        ).toBeVisible({ timeout: 15_000 });
-      } finally {
-        await bobCtx.close().catch(() => {});
-      }
-
-      // Open alice's inbox so the Settings button is reachable.
-      await app
-        .locator(
-          `[data-testid="fm-id-row"][data-alias="${ALIAS_T5_ALICE}"] [data-testid="fm-id-open"]`,
-        )
-        .first()
-        .click();
-      await app.locator('[data-testid="fm-settings-btn"]').click();
-      await app
-        .locator('[data-testid="fm-settings-nav-item"][data-screen="aft"]')
-        .click();
-
-      // Flick the verified-skip toggle ON. The toggle's `data-state`
-      // is "off" by default; after click it must flip to "on" AND the
-      // webapp must dispatch a ModifySettings delta (asserted via the
-      // console log marker).
-      const toggle = app.locator('[data-testid="fm-aft-verified-skip-toggle"]');
-      await toggle.waitFor({ timeout: 10_000 });
-      await expect(toggle).toHaveAttribute("data-state", "off");
-      await toggle.click();
-      await expect(toggle).toHaveAttribute("data-state", "on", {
-        timeout: 5_000,
-      });
-
-      await expect
-        .poll(() => bypassDispatched, {
-          message:
-            "expected `UpdateVerifiedBypass dispatched … allow=true (#157)` " +
-            "console log within 10s of toggle click — otherwise the wire " +
-            "dispatch path didn't fire and the bypass is local-only",
-          timeout: 10_000,
-        })
-        .toBe(true);
-    } finally {
-      stopPermissionPump();
     }
   });
 
@@ -2465,35 +2032,6 @@ function coreRelayBugDetected(): boolean {
   const sig =
     /relay_update_broadcast_error|relay_update_streaming_broadcast_error|missing contract parameters|failed to claim (?:stream from )?orphan/;
   return grepLog(sig) || grepPeerLog(sig);
-}
-
-/**
- * True if one line of a gateway log file contains every needle
- * (case-insensitive). Reads whole files, unlike `grepLogDir`'s tail
- * window, so it finds lines written early in the run.
- */
-function logHasLineWith(dir: string, needles: string[]): boolean {
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return false;
-  }
-  const want = needles.map((n) => n.toLowerCase());
-  for (const ent of entries) {
-    if (!ent.isFile() || !ent.name.startsWith("freenet.")) continue;
-    let text: string;
-    try {
-      text = fs.readFileSync(path.join(dir, ent.name), "utf8");
-    } catch {
-      continue;
-    }
-    for (const line of text.split("\n")) {
-      const l = line.toLowerCase();
-      if (want.every((n) => l.includes(n))) return true;
-    }
-  }
-  return false;
 }
 
 function grepLogDir(dir: string, re: RegExp): boolean {
