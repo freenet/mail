@@ -3364,6 +3364,7 @@ fn a_prune_that_was_cut_off_holds_no_place_under_the_caps() {
         world.env = full.clone();
         edit_record(&mut world, &a, |rec| {
             rec.max_owner_time += v2::LIFETIME_MAX + 3 * DAY;
+            rec.absent_looks.insert(bob, 1);
         });
         world.env.fail_keys_containing = Some(fails.into());
         assert!(new_pass(&mut world, &a, Some(c), None).is_err());
@@ -3376,7 +3377,18 @@ fn a_prune_that_was_cut_off_holds_no_place_under_the_caps() {
         let rec = world.record(&a);
         assert_eq!(rec.issued.len(), v2::MAX_CONTACT_PASSES);
         assert!(!rec.issued.contains_key(&bob) && !rec.due.contains_key(&bob));
+        assert!(!rec.absent_looks.contains_key(&bob), "{fails}");
     }
+    // An entry the index lost (it was reset) still reads: not gone either.
+    world.env = full.clone();
+    let ix = crate::store::index_rel(ItemKind::PassLedger, Some(&a));
+    let mut s = crate::store::Space::new(&mut world.env, Origin([PROD; 32]));
+    let (generation, mut ids) = s.index(&ix).unwrap();
+    assert!(ids.remove(other.as_slice()));
+    let ids: Vec<_> = ids.into_iter().map(serde_bytes::ByteBuf::from).collect();
+    let body = freenet_mail_protocol::to_cbor(&ids).unwrap();
+    s.write_if(&ix, generation, &body).unwrap();
+    assert_eq!(new_pass(&mut world, &a, Some(c), None), Err(CapReached));
     world.env = full;
     let unread = key(&mut world, &other);
     world.env.secrets.remove(&unread).unwrap();

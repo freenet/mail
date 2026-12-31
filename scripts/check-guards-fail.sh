@@ -492,6 +492,12 @@ dt "inbox v2: a pass whose entry is gone holds no place under the cap" "$D/inbox
 dt "inbox v2: a pass that only fails to read keeps its place" "$D/inbox_v2.rs" \
     '&& (!listed.contains(pass_id.as_slice())' '&& (true' \
     a_prune_that_was_cut_off_holds_no_place_under_the_caps
+dt "inbox v2: a pass the index lost keeps its place while it reads" "$D/inbox_v2.rs" \
+    'matches!(s.read(&item_rel(&at)), Ok(None))' 'true' \
+    a_prune_that_was_cut_off_holds_no_place_under_the_caps
+dt "inbox v2: a pass that is gone leaves no count of absent looks" "$D/inbox_v2.rs" \
+    'rec.absent_looks.retain(|c, _| issued.contains_key(c));' 'let _ = &issued;' \
+    a_prune_that_was_cut_off_holds_no_place_under_the_caps
 dt "inbox v2: a stranger's tombstone that gave way leaves the record" "$D/inbox_v2.rs" \
     '.filter(|(id, t)| !in_window(t) && !dropped.contains(id))' '.filter(|(_, t)| !in_window(t))' \
     a_strangers_tombstone_that_gave_way_leaves_the_record
