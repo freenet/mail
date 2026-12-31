@@ -1158,10 +1158,11 @@ pub(crate) async fn publish(identity: Identity, backed_up: bool) -> Result<(), D
     Ok(())
 }
 
-/// What the node loop does for a new identity: PUT its v0.2.x
-/// inbox, then list the identity. The v0.2.x inbox is still needed: "Share
-/// address" gives its address, and importing a contact reads their keys from
-/// it. The v2 inbox is made by `v2::owner` ([`publish_or_recover`] starts it).
+/// What the node loop does for a new identity: PUT its v0.2.x inbox, then list
+/// the identity. The v0.2.x inbox is still needed: adding a contact by a v0.2.x
+/// address reads their keys from it (only a `v1-transition` build still shares
+/// such an address). The v2 inbox is made by `v2::owner`
+/// ([`publish_or_recover`] starts it).
 ///
 /// Only a build that sends the v0.2.x way (`v1_send`) also needs the token
 /// record and the token-generator delegate. The parameters of that delegate

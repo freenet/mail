@@ -2758,9 +2758,9 @@ test.describe("Live node E2E", () => {
     // lower tier its owner had chosen, so that mail never arrived.
     test.skip(!PEER_BASE_URL, "needs FREENET_EMAIL_BASE_URL to include the contract id");
     test.setTimeout(780_000);
-    const { config, project } = test.info();
+    const { config, repeatEachIndex } = test.info();
     expect(
-      config.workers === 1 || project.repeatEach === 1,
+      config.workers === 1 || repeatEachIndex === 0,
       "repeats run at the same time and this replaces the peer under them: add --workers=1",
     ).toBe(true);
     const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
