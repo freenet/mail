@@ -500,6 +500,9 @@ dt "inbox v2: a prune that makes no room is still recorded" "$D/inbox_v2.rs" \
 dt "inbox v2: a look at the whole ledger adds nothing to the record" "$D/inbox_v2.rs" \
     'if limit.is_some() {' 'if true {' \
     a_full_ledger_makes_room_from_lapsed_passes
+dt "inbox v2: a prune finishes a delete that left its place in the index" "$D/inbox_v2.rs" \
+    'gone.push((*pass_id, 0));' '' \
+    a_full_ledger_finishes_the_deletes_a_prune_could_not
 dt "inbox v2: a time is recorded before the entries it gives up go" "$D/inbox_v2.rs" \
     'save(s, item(ItemKind::InboxV2, addr, &[]), &rec, rec_gen)?;' \
     'delete_pruned(s, me, gone.clone()); save(s, item(ItemKind::InboxV2, addr, &[]), &rec, rec_gen)?;' \

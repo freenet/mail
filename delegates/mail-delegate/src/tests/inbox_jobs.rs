@@ -521,6 +521,40 @@ fn a_full_ledger_makes_room_from_lapsed_passes() {
     assert!(!world.record(&a).issued.contains_key(&bob));
 }
 
+/// Deletes that a prune could not finish are finished by the next one, whether
+/// the entry or only its place in the index was left: none keeps a full ledger
+/// full.
+#[test]
+fn a_full_ledger_finishes_the_deletes_a_prune_could_not() {
+    use freenet_mail_protocol::ItemKind::PassLedger;
+    let mut world = World::new();
+    let a = world.identity("alice");
+    let dead = [(); 3].map(|()| world.issue(&a, None, Some(1)).cert.pass_id);
+    world.advance(18 * DAY);
+    let now = world.env.now.unwrap();
+    edit_record(&mut world, &a, |rec| rec.max_owner_time = now);
+    fill_ledger_index(&mut world, &a, crate::store::cap(PassLedger));
+    let full = world.env.clone();
+    for (fails, stored) in [("/it/pl/", true), ("/ix/pl/", false)] {
+        world.env = full.clone();
+        world.env.fail_keys_containing = Some(fails.into());
+        assert!(new_pass(&mut world, &a, None, Some(1)).is_err());
+        world.env.fail_keys_containing = None;
+        for id in &dead {
+            assert_eq!(has_entry(&mut world, &a, id), stored, "{fails}");
+        }
+        let pass = new_pass(&mut world, &a, None, Some(1));
+        assert!(pass.is_ok(), "{fails}: {pass:?}");
+        let ix = crate::store::index_rel(PassLedger, Some(&a));
+        let s = crate::store::Space::new(&mut world.env, Origin([PROD; 32]));
+        let (_, listed) = s.index(&ix).unwrap();
+        for id in &dead {
+            assert!(!listed.contains(id.as_slice()), "{fails}");
+            assert!(!has_entry(&mut world, &a, id), "{fails}");
+        }
+    }
+}
+
 /// List made-up passes in `a`'s ledger index until it names `len`.
 fn fill_ledger_index(world: &mut World, a: &Addr, len: usize) {
     let ix = crate::store::index_rel(freenet_mail_protocol::ItemKind::PassLedger, Some(a));

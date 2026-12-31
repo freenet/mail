@@ -1062,7 +1062,8 @@ fn make_room(
     Ok(())
 }
 
-/// A ledger entry to delete, and its generation.
+/// A ledger entry to delete, and its generation (0: only its place in the
+/// index is left).
 type Pruned = (B16, u64);
 
 /// Take the ledger entries that can go out of `rec`, looking at `limit` of
@@ -1100,9 +1101,18 @@ fn prune_ledger(
             rec.pruned_to = Some(*pass_id);
         }
         let at = item(ItemKind::PassLedger, &me.addr, pass_id.as_slice());
-        // One that will not read stays, and never holds the time back.
-        let Ok(Some((generation, e))) = load::<LedgerEntry>(s, &at) else {
-            continue;
+        let (generation, e) = match load::<LedgerEntry>(s, &at) {
+            Ok(Some(entry)) => entry,
+            // Deleted before, but for its place in the index.
+            Ok(None)
+                if s.get(&crate::handlers::pending_rel(&at)).as_deref()
+                    == Some(crate::store::MARKER_DELETING) =>
+            {
+                gone.push((*pass_id, 0));
+                continue;
+            }
+            // One that will not read stays, and never holds the time back.
+            _ => continue,
         };
         if !prunable(rec, pass_id, &e, owner_time, full) {
             continue;
@@ -1120,8 +1130,8 @@ fn prune_ledger(
     Ok(gone)
 }
 
-/// Delete what [`prune_ledger`] took out of the record, now saved. One that
-/// will not go now is found again by a later prune.
+/// Delete what [`prune_ledger`] took out of the record, now saved. A later
+/// prune finds again what will not go now, the entry or its place in the index.
 fn delete_pruned(s: &mut Space<'_>, me: &Me, gone: Vec<Pruned>) {
     for (pass_id, generation) in gone {
         let at = item(ItemKind::PassLedger, &me.addr, pass_id.as_slice());
