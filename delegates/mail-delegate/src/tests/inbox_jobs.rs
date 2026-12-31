@@ -3260,46 +3260,185 @@ fn a_record_with_every_list_full_still_saves() {
     assert_eq!(rec.issued.len(), v2::MAX_CONTACT_PASSES);
 }
 
+/// Fill Alice's contact passes up to their cap, beside those she has, each
+/// with a live ledger entry like that of `like`. Returns the first one added.
+fn fill_contact_passes(world: &mut World, a: &Addr, like: &w::B16) -> (w::B24, w::B16) {
+    let kind = freenet_mail_protocol::ItemKind::PassLedger;
+    let entry = world.ledger(a, like.as_slice());
+    let have = world.record(a).issued.len();
+    let made: Vec<(w::B24, w::B16)> = (have..v2::MAX_CONTACT_PASSES)
+        .map(|n| {
+            let (mut contact, mut pass_id) = ([0xee; 24], [0xee; 16]);
+            contact[..4].copy_from_slice(&(n as u32).to_be_bytes());
+            pass_id[..4].copy_from_slice(&(n as u32).to_be_bytes());
+            (ByteArray::new(contact), ByteArray::new(pass_id))
+        })
+        .collect();
+    let mut s = crate::store::Space::new(&mut world.env, Origin([PROD; 32]));
+    let ix = crate::store::index_rel(kind, Some(a));
+    let (generation, mut ids) = s.index(&ix).unwrap();
+    for (contact, pass_id) in &made {
+        let mut e = entry.clone();
+        e.issued_for = Some(*contact);
+        e.max_expiry = u64::MAX;
+        let at = crate::store::item_rel(&v2::item(kind, a, pass_id.as_slice()));
+        let body = freenet_mail_protocol::to_cbor(&e).unwrap();
+        s.write_if(&at, 0, &body).unwrap();
+        ids.insert(pass_id.to_vec());
+    }
+    let ids: Vec<_> = ids.into_iter().map(serde_bytes::ByteBuf::from).collect();
+    let body = freenet_mail_protocol::to_cbor(&ids).unwrap();
+    s.write_if(&ix, generation, &body).unwrap();
+    edit_record(world, a, |rec| rec.issued.extend(made.iter().copied()));
+    made[0]
+}
+
+fn new_pass(
+    world: &mut World,
+    a: &Addr,
+    contact: Option<Addr>,
+    invite: Option<u8>,
+) -> Result<Reply, freenet_mail_protocol::FailureCode> {
+    let ui_entropy = world.entropy();
+    let op = Op::IssuePass {
+        addr: *a,
+        contact,
+        invite,
+        ui_entropy,
+    };
+    world.call_as(a, op)
+}
+
 /// Contact passes have a cap, so they never make the record too big to save.
-/// Past it no pass goes to anyone new until a dead one gives way; those who
-/// have one keep it.
+/// Past it no pass goes to anyone new, and no mail, until a dead one gives
+/// way; those who have one keep it.
 #[test]
 fn contact_passes_stop_at_their_cap_until_a_dead_one_gives_way() {
+    use freenet_mail_protocol::FailureCode::CapReached;
     let mut world = World::new();
     let a = world.identity("alice");
     let b = world.identity("bob");
     let c = world.identity("carol");
     let first = world.issue(&a, Some(b), None);
-    edit_record(&mut world, &a, |rec| {
-        for n in rec.issued.len()..v2::MAX_CONTACT_PASSES {
-            let mut other = [0xee; 24];
-            other[..4].copy_from_slice(&(n as u32).to_be_bytes());
-            rec.issued
-                .insert(ByteArray::new(other), ByteArray::new([7; 16]));
-        }
-    });
-    let new_pass = |world: &mut World| {
-        let ui_entropy = world.entropy();
-        let op = Op::IssuePass {
-            addr: a,
-            contact: Some(c),
-            invite: None,
-            ui_entropy,
-        };
-        world.call_as(&a, op)
-    };
-    let refused = new_pass(&mut world);
-    assert_eq!(refused, Err(freenet_mail_protocol::FailureCode::CapReached));
+    fill_contact_passes(&mut world, &a, &first.cert.pass_id);
+    assert_eq!(new_pass(&mut world, &a, Some(c), None), Err(CapReached));
+    assert_eq!(world.seal(&a, &c, "refused").err(), Some(CapReached));
     let again = world.issue(&a, Some(b), None);
     assert_eq!(again.cert.pass_id, first.cert.pass_id);
     // Bob's is dead by the inbox's time.
+    let bob = ByteArray::new(b.0);
     edit_record(&mut world, &a, |rec| {
         rec.max_owner_time += v2::LIFETIME_MAX + 3 * DAY;
+        rec.absent_looks.insert(bob, 1);
     });
-    assert!(matches!(new_pass(&mut world), Ok(Reply::PassIssued(_))));
+    assert!(new_pass(&mut world, &a, Some(c), None).is_ok());
     let rec = world.record(&a);
     assert_eq!(rec.issued.len(), v2::MAX_CONTACT_PASSES);
-    assert!(!rec.issued.contains_key(&ByteArray::new(b.0)));
+    assert!(!rec.issued.contains_key(&bob));
+    assert!(!rec.absent_looks.contains_key(&bob));
+}
+
+/// A prune deletes ledger entries before the record is saved. When it fails
+/// between the two, the names it leaves behind give way all the same, or the
+/// caps would refuse everyone new for good. An entry that is listed and only
+/// fails to read is not gone, and keeps its place.
+#[test]
+fn a_prune_that_was_cut_off_holds_no_place_under_the_caps() {
+    use freenet_mail_protocol::{FailureCode::CapReached, ItemKind};
+    let mut world = World::new();
+    let a = world.identity("alice");
+    let b = world.identity("bob");
+    let c = world.identity("carol");
+    let first = world.issue(&a, Some(b), None);
+    let bob = ByteArray::new(b.0);
+    let (_, other) = fill_contact_passes(&mut world, &a, &first.cert.pass_id);
+    let full = world.env.clone();
+    let key = |world: &mut World, pass_id: &w::B16| {
+        let at = v2::item(ItemKind::PassLedger, &a, pass_id.as_slice());
+        crate::store::Space::new(&mut world.env, Origin([PROD; 32]))
+            .full_key(&crate::store::item_rel(&at))
+    };
+    // The record cannot be written, or the index: Bob's entry goes, but not
+    // his name, or not its place in the index either.
+    for fails in ["/it/v2/", "/ix/pl/"] {
+        world.env = full.clone();
+        edit_record(&mut world, &a, |rec| {
+            rec.max_owner_time += v2::LIFETIME_MAX + 3 * DAY;
+        });
+        world.env.fail_keys_containing = Some(fails.into());
+        assert!(new_pass(&mut world, &a, Some(c), None).is_err());
+        world.env.fail_keys_containing = None;
+        let gone = key(&mut world, &first.cert.pass_id);
+        assert!(!world.env.secrets.contains_key(&gone), "{fails}");
+        assert!(world.record(&a).issued.contains_key(&bob), "{fails}");
+        let pass = new_pass(&mut world, &a, Some(c), None);
+        assert!(pass.is_ok(), "{fails}: {pass:?}");
+        let rec = world.record(&a);
+        assert_eq!(rec.issued.len(), v2::MAX_CONTACT_PASSES);
+        assert!(!rec.issued.contains_key(&bob) && !rec.due.contains_key(&bob));
+    }
+    world.env = full;
+    let unread = key(&mut world, &other);
+    world.env.secrets.remove(&unread).unwrap();
+    assert_eq!(new_pass(&mut world, &a, Some(c), None), Err(CapReached));
+    // The same for invites.
+    edit_record(&mut world, &a, |rec| {
+        rec.invites = (0..v2::MAX_INVITES as u128)
+            .map(|n| (ByteArray::new(n.to_be_bytes()), 1))
+            .collect();
+    });
+    assert!(new_pass(&mut world, &a, None, Some(1)).is_ok());
+    assert_eq!(world.record(&a).invites.len(), 1);
+}
+
+/// A revoked pass leaves nothing of its contact in the record's lists.
+#[test]
+fn a_revoked_pass_leaves_no_count_of_absent_looks() {
+    let mut world = World::new();
+    let a = world.identity("alice");
+    let b = world.identity("bob");
+    let pass_id =
+        freenet_mail_protocol::PassId(world.issue(&a, Some(b), None).cert.pass_id.into_array());
+    let bob = ByteArray::new(b.0);
+    edit_record(&mut world, &a, |rec| {
+        rec.absent_looks.insert(bob, 1);
+    });
+    world.update(&a, OwnerChange::Revoke { pass_id }).unwrap();
+    let rec = world.record(&a);
+    assert!(!rec.issued.contains_key(&bob) && !rec.due.contains_key(&bob));
+    assert!(!rec.absent_looks.contains_key(&bob));
+}
+
+/// A stranger's message that gave way takes its tombstone out of the record,
+/// also when the page's copy is past it; the others past it stay.
+#[test]
+fn a_strangers_tombstone_that_gave_way_leaves_the_record() {
+    let mut world = World::new();
+    let a = world.identity("alice");
+    let b = world.identity("bob");
+    let t0 = world.state(&a).time.owner_time;
+    let id = |n: usize| {
+        let mut id = [0xee; 32];
+        id[..4].copy_from_slice(&(n as u32).to_be_bytes());
+        ByteArray::new(id)
+    };
+    edit_record(&mut world, &a, |rec| {
+        rec.stranger_seq = STRANGERS_KEPT as u64;
+        for n in 0..STRANGERS_KEPT {
+            rec.strangers.insert(1 + n as u64, (id(n), None));
+            rec.tombstones.insert(id(n), t0);
+        }
+    });
+    // The page's copy alone gets a time past them all.
+    world.advance(4 * DAY);
+    let u = world.update(&a, OwnerChange::AdvanceTime).unwrap();
+    world.publish(&a, &u.update.unwrap());
+    assert!(world.send(&b, &a, "new mail").1);
+    let u = world.update(&a, OwnerChange::Drain).unwrap();
+    assert_eq!(u.strangers_dropped, 1);
+    let kept = world.record(&a).tombstones;
+    assert!(!kept.contains_key(&id(0)));
+    assert!(kept.contains_key(&id(1)));
 }
 
 /// Change Alice's inbox record as if an earlier run had left it so.

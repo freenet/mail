@@ -1083,7 +1083,7 @@ fn check_item(s: &Space<'_>, item: &ItemRef) -> Result<(), Failure> {
 }
 
 /// The pending marker of an item write; see [`store::pending_item_rel`].
-fn pending_rel(item: &ItemRef) -> String {
+pub(crate) fn pending_rel(item: &ItemRef) -> String {
     store::pending_item_rel(item)
 }
 

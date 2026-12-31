@@ -179,7 +179,9 @@ recovery-key codec. Its encoding is pinned per variant in
   own copy has the time past it; a page's copy never makes it forget one that
   there is room for. Every list in the record has a cap (contact passes:
   `MAX_CONTACT_PASSES`), and the record with all of them full must stay under
-  `store::max_bytes`: a record that does not save stops the drain.
+  `store::max_bytes`: a record that does not save stops the drain. Everyone
+  written to takes a contact pass, so at that cap a send to anyone new fails
+  with `CapReached` until a pass is revoked or dies.
   `SealV2` picks the admission (held pass, owner, quarantine), clamps
   `sent_time` into the recipient's window, and reports a lapsed pass or a full
   queue; the caller reads the inbox back, since a filtered update is not an

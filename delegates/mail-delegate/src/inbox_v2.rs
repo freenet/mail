@@ -81,8 +81,10 @@ pub const CLOCK_LAG: u64 = 12 * 3600;
 pub const MAX_INVITES: usize = 1024;
 /// A republish signs a count for each, in one state.
 const _: () = assert!(MAX_INVITES <= w::MAX_USAGE);
-/// Contacts with a pass of this identity's: as many as a user can keep. It
-/// bounds the inbox record, which names each ([`crate::store::max_bytes`]).
+/// Contacts with a pass of this identity's: everyone written to whose pass is
+/// not revoked or dead, saved as a contact or not. It bounds the inbox record,
+/// which names each ([`crate::store::max_bytes`]). At the cap a send to anyone
+/// new is refused until a pass is revoked or dies.
 pub const MAX_CONTACT_PASSES: usize = crate::store::MAX_CONTACTS;
 /// Ledger entries one time advance looks at for pruning.
 pub const PRUNE_PER_CALL: usize = 64;
@@ -969,13 +971,14 @@ fn contact_pass(
         // By the inbox's own time, which a revocation must outlast.
         let owner_time = rec.max_owner_time;
         prune_ledger(s, me, &mut rec, owner_time, None, true)?;
-        // Saved whatever comes next, so it names no entry that is gone.
-        save(s, item(ItemKind::InboxV2, &me.addr, &[]), &rec, rec_gen)?;
-        rec_gen = record(s, &me.addr)?.0;
+        if rec.issued.len() >= MAX_CONTACT_PASSES {
+            forget_gone(s, me, &mut rec)?;
+        }
         if rec.issued.len() >= MAX_CONTACT_PASSES {
             return Err(fail(
                 FailureCode::CapReached,
-                "this identity has given as many contacts a pass as it may",
+                "this identity has given a pass to as many people as it may; \
+                 revoke one that is no longer needed",
             ));
         }
     }
@@ -1088,6 +1091,31 @@ fn prune_ledger(
     Ok(())
 }
 
+/// Drop the names of passes whose ledger entry is gone. A prune deletes the
+/// entries before the record is saved, so one that fails or is cut off leaves
+/// names that no later prune finds, and each would hold its place under a cap
+/// for good. An entry that only fails to read is still listed, and stays.
+fn forget_gone(s: &Space<'_>, me: &Me, rec: &mut InboxRecord) -> Result<(), Failure> {
+    let (_, listed) = s.index(&crate::store::index_rel(
+        ItemKind::PassLedger,
+        Some(&me.addr),
+    ))?;
+    let gone = |pass_id: &B16| {
+        let at = item(ItemKind::PassLedger, &me.addr, pass_id.as_slice());
+        matches!(s.read(&item_rel(&at)), Ok(None))
+            && (!listed.contains(pass_id.as_slice())
+                // Deleted, but for its place in the index.
+                || s.get(&crate::handlers::pending_rel(&at)).as_deref()
+                    == Some(crate::store::MARKER_DELETING))
+    };
+    rec.invites.retain(|pass_id, _| !gone(pass_id));
+    rec.issued.retain(|_, pass_id| !gone(pass_id));
+    let issued = &rec.issued;
+    rec.due.retain(|c, _| issued.contains_key(c));
+    rec.absent_looks.retain(|c, _| issued.contains_key(c));
+    Ok(())
+}
+
 pub fn issue_pass(
     s: &mut Space<'_>,
     addr: &Addr,
@@ -1120,6 +1148,9 @@ pub fn issue_pass(
             if rec.invites.len() >= MAX_INVITES {
                 let owner_time = rec.max_owner_time;
                 prune_ledger(s, &me, &mut rec, owner_time.max(now), None, false)?;
+            }
+            if rec.invites.len() >= MAX_INVITES {
+                forget_gone(s, &me, &mut rec)?;
             }
             if rec.invites.len() >= MAX_INVITES {
                 return Err(fail(
