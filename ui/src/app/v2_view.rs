@@ -61,7 +61,7 @@ pub(crate) fn ScrAddress() -> Element {
     let addr = me.addr;
     let alias = me.alias.to_string();
     let status = crate::v2::owner::status(&addr);
-    let shown = address::full_address(own_label(&alias).as_deref(), &addr.0);
+    let shown = address::own_address(&alias, &addr.0);
 
     let mut invite = use_signal(|| None::<Result<String, String>>);
     let alias_for_invite = alias.clone();

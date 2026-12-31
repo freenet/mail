@@ -6,9 +6,12 @@ import { TID } from "./testids";
 
 // Inbox v2 between two real nodes, the gateway and the peer of the harness
 // (`cargo make test-e2e-inbox-v2`, which publishes this build to them).
-// Alice, Carol and Dave live on the gateway, Bob on the peer, so every
+// Alice, Carol, Dave, Erin and Fay live on the gateway, Bob on the peer, so every
 // message crosses the network:
 //
+//  * what Share gives, whole, in both forms on the other node: "Add a contact"
+//    (Alice adds Bob) and "Import contact" (Bob imports Erin and writes to
+//    her), and a v0.2.x address, which v0.2.x users still have, in Import;
 //  * first contact through Bob's new-contacts queue (Open), which Bob
 //    accepts from the queue view (that sends Alice a pass), then mail both
 //    ways by pass;
@@ -121,13 +124,63 @@ async function createIdentity(page: Page, alias: string) {
     .toBeGreaterThan(readyBefore);
 }
 
-async function openIdentity(page: Page, alias: string) {
+/** Back to the list of identities. */
+async function toIdentities(page: Page) {
   const a = app(page);
   if (await a.locator(tid(TID.fmApp)).isVisible().catch(() => false)) {
     const burger = a.locator(tid(TID.fmHamburger));
     if (await burger.isVisible().catch(() => false)) await burger.click();
     await a.locator(tid(TID.fmLogout)).click();
   }
+}
+
+/** The whole text "Share address" copies for `alias`. */
+async function shareOf(page: Page, alias: string): Promise<string> {
+  await toIdentities(page);
+  const a = app(page);
+  await a.locator(`${tid(TID.fmIdRow)}[data-alias="${alias}"] ${tid(TID.fmIdShare)}`).click();
+  const modal = a.locator(tid(TID.fmShareModal));
+  const text = (await modal.getAttribute("data-share-text")) ?? "";
+  await modal.locator(".modal-x").click();
+  await expect(modal).toHaveCount(0);
+  return text;
+}
+
+/** The v0.2.x address of `alias`, which the page logs when it loads that inbox. */
+function oldAddressOf(page: Page, alias: string): string {
+  const line = (consoleOf.get(page) ?? []).find(
+    (l) => l.includes("own inbox state loaded") && l.includes(`\`${alias}\``),
+  );
+  return line?.match(/key=([1-9A-HJ-NP-Za-km-z]{43,44}),/)?.[1] ?? "";
+}
+
+/**
+ * Import a contact with the form on the identity list. Returns the name the
+ * form suggested and the six words it showed.
+ */
+async function importContact(page: Page, text: string, name?: string) {
+  await toIdentities(page);
+  const a = app(page);
+  await a.locator(tid(TID.fmContactImport)).click();
+  const form = a.locator(tid(TID.fmImportContactModal));
+  await form.locator("textarea").fill(text);
+  const words = form.locator(`${tid(TID.fmImportFp)} .verify-word .w`);
+  await expect(words, "the inbox at the address was read").toHaveCount(6, { timeout: 120_000 });
+  const shown = (await words.allTextContents()).join("-");
+  const alias = form.locator("#import-alias-input");
+  const suggested = await alias.inputValue();
+  if (name) await alias.fill(name);
+  await form.locator(tid(TID.fmImportSubmit)).click();
+  await expect(form).toHaveCount(0);
+  await expect(
+    a.locator(`[data-testid="contact-row"][data-alias="${name ?? suggested}"]`),
+  ).toBeVisible({ timeout: 30_000 });
+  return { suggested, words: shown };
+}
+
+async function openIdentity(page: Page, alias: string) {
+  const a = app(page);
+  await toIdentities(page);
   await a.locator(`${tid(TID.fmIdRow)}[data-alias="${alias}"] ${tid(TID.fmIdOpen)}`).first().click();
   await a.locator(tid(TID.fmApp)).waitFor({ timeout: 30_000 });
 }
@@ -276,12 +329,34 @@ test("inbox v2 between two nodes", async ({ browser }) => {
     const gw = await open(gwCtx, BASE_URL);
     let peer = await open(peerCtx, PEER_URL);
     const run = Date.now().toString(36).slice(-5);
-    const n = { alice: `alice${run}`, carol: `carol${run}`, dave: `dave${run}`, bob: `bob${run}` };
+    const n = {
+      alice: `alice${run}`,
+      carol: `carol${run}`,
+      dave: `dave${run}`,
+      erin: `erin${run}`,
+      fay: `fay${run}`,
+      bob: `bob${run}`,
+    };
     await createIdentity(gw, n.alice);
     await createIdentity(gw, n.carol);
     await createIdentity(gw, n.dave);
+    await createIdentity(gw, n.erin);
+    await createIdentity(gw, n.fay);
     await createIdentity(peer, n.bob);
 
+    // 0. What Share gives, in Import on the other node; and a v0.2.x address.
+    const erinShare = await shareOf(gw, n.erin);
+    const imported = await importContact(peer, erinShare);
+    expect(imported.suggested).toBe(n.erin);
+    expect(erinShare).toMatch(/^[a-z0-9]+@[1-9A-HJ-NP-Za-km-z]{36}\nverify: /);
+    expect(imported.words).toBe(erinShare.split("verify: ")[1]);
+    const fayOld = oldAddressOf(gw, n.fay);
+    expect(fayOld, "the v0.2.x address from the log").not.toBe("");
+    const fayWords = (await shareOf(gw, n.fay)).split("verify: ")[1];
+    expect((await importContact(peer, `${fayOld}\nverify: ${fayWords}`, "fay")).words).toBe(
+      fayWords,
+    );
+    const bobShare = await shareOf(peer, n.bob);
     await openIdentity(peer, n.bob);
     const bob = await addressOf(peer);
     await openIdentity(gw, n.alice);
@@ -289,7 +364,8 @@ test("inbox v2 between two nodes", async ({ browser }) => {
     expect(bob).toHaveLength(36);
 
     // 1. First contact, Open: Bob's new-contacts queue.
-    await expect(await addContact(gw, `${n.bob}@${bob}`, "bob")).toContainText("Added bob");
+    expect(bobShare.startsWith(`${n.bob}@${bob}\nverify: `)).toBe(true);
+    await expect(await addContact(gw, bobShare, "bob")).toContainText("Added bob");
     await closeSettings(gw);
     let out = await send(gw, "bob", "q1 first contact");
     await expect(out).toHaveAttribute("data-delivered", "true");
@@ -306,6 +382,19 @@ test("inbox v2 between two nodes", async ({ browser }) => {
     out = await send(gw, "bob", "p2 by pass");
     await expect(out).toHaveText(/^Delivered to bob\./);
     await sees(peer, "p2 by pass");
+
+    // The two Bob imported get his mail (his address is a contact on their
+    // node already, which Alice added).
+    for (const [who, alias] of [
+      [n.erin, n.erin],
+      ["fay", n.fay],
+    ]) {
+      const sent = await send(peer, who, `s0 to ${who}`);
+      await expect(sent).toHaveAttribute("data-delivered", "true");
+      await openIdentity(gw, alias);
+      await accepts(gw, `s0 to ${who}`, true);
+      await sees(gw, `s0 to ${who}`);
+    }
 
     // 3. An invite: Carol's first message goes in by pass.
     await settings(peer);
