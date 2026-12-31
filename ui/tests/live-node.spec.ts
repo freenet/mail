@@ -5,10 +5,19 @@ import {
   type FrameLocator,
   type Page,
 } from "@playwright/test";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { APP_NAME } from "./app-name";
-import { attachEvidence, recordEvidence } from "./live-harness";
+import {
+  app,
+  attachEvidence,
+  importContact,
+  open,
+  openIdentity,
+  recordEvidence,
+  shareOf,
+} from "./live-harness";
 
 // Live-node E2E spec.
 //
@@ -1803,6 +1812,119 @@ test.describe("Live node E2E", () => {
       }
     },
   );
+
+  // Last: it replaces the peer with an empty node.
+  test("an identity restored on a new node gets the mail in its old inbox, also with a lowered tier", async ({
+    browser,
+  }) => {
+    // The restore used to publish an empty inbox with the default tier first.
+    // The contract then refused the old inbox, whose mail had come in at the
+    // lower tier its owner had chosen, so that mail never arrived.
+    test.skip(!PEER_BASE_URL, "needs FREENET_EMAIL_BASE_URL to include the contract id");
+    test.setTimeout(600_000);
+    const { config, repeatEachIndex } = test.info();
+    expect(
+      config.workers === 1 || repeatEachIndex === 0,
+      "repeats run at the same time and this replaces the peer under them: add --workers=1",
+    ).toBe(true);
+    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
+    const [ada, zed] = [`ada${run}`, `zed${run}`];
+    const row = (a: FrameLocator, alias: string) =>
+      a.locator(`[data-testid="fm-id-row"][data-alias="${alias}"]`).first();
+    const stopPumps = [startPermissionPump(ISO_GW_ORIGIN), startPermissionPump(ISO_PEER_ORIGIN)];
+    const zedCtx = await browser.newContext();
+    const oldCtx = await browser.newContext();
+    const newCtx = await browser.newContext();
+    try {
+      const [zedPage, oldPage] = await Promise.all([
+        open(zedCtx, BASE_URL),
+        open(oldCtx, PEER_BASE_URL),
+      ]);
+      const oldLines: string[] = [];
+      oldPage.on("console", (m) => oldLines.push(m.text()));
+      await Promise.all([createIdentity(zedPage, zed), createIdentity(oldPage, ada)]);
+      const zedApp = app(zedPage);
+      const oldApp = app(oldPage);
+
+      // Ada's recovery key and contact card.
+      await row(oldApp, ada).locator('[data-testid="fm-id-backup"]').click();
+      const backup = oldApp.locator('[data-testid="fm-backup-modal"]');
+      await backup.locator('[data-testid="fm-backup-reveal"]').click();
+      const key = (await backup.locator('[data-testid="fm-backup-key"]').innerText()).trim();
+      await backup.locator(".modal-x").click();
+      const card = await shareOf(oldPage, ada);
+
+      // She lowers her tier, then Zed adds her (which reads the tier) and writes.
+      await openIdentity(oldPage, ada);
+      await oldApp.locator('[data-testid="fm-settings-btn"]').click();
+      await oldApp.locator('[data-testid="fm-settings-nav-item"][data-screen="aft"]').click();
+      await oldApp.locator('[data-testid="fm-aft-tier"][data-tier="Min1"]').click();
+      await expect
+        .poll(() => oldLines.some((l) => /UpdateInboxPolicy dispatched .+ tier=Min1 /.test(l)), {
+          timeout: 15_000,
+        })
+        .toBe(true);
+      await oldApp.locator('[data-testid="fm-settings-back"]').click();
+      await zedPage.waitForTimeout(3_000);
+      await importContact(zedPage, card, ada, true);
+      await openIdentity(zedPage, zed);
+      await composeAndSend(zedApp, ada, "before-the-move", "waiting in the old inbox");
+      await expect(oldApp.getByText(/before-the-move/)).toBeVisible({ timeout: 90_000 });
+      await oldCtx.close();
+
+      // A new computer. The gateway still holds her inbox.
+      execFileSync(path.join(__dirname, "../../scripts/run-isolated-nodes.sh"), ["wipe-peer"], {
+        stdio: "inherit",
+      });
+      const newPage = await newCtx.newPage();
+      const lines: string[] = [];
+      newPage.on("console", (m) => lines.push(m.text()));
+      const newApp = app(newPage);
+      await expect(async () => {
+        await newPage.goto(PEER_BASE_URL);
+        await expect(newApp.locator('[data-testid="fm-id-restore"]')).toBeVisible({
+          timeout: 60_000, // a new node's first load is slow, see createIdentity
+        });
+      }, "the new node serves the app").toPass({ timeout: 240_000 });
+      await newApp.locator('[data-testid="fm-id-restore"]').click();
+      await newApp.locator('[data-testid="fm-restore-paste"]').fill(key);
+      await newApp.locator('[data-testid="fm-restore-alias"]').fill(ada);
+      await newApp.locator('[data-testid="fm-restore-submit"]').click();
+      await expect(row(newApp, ada)).toBeVisible({ timeout: 60_000 });
+      await openIdentity(newPage, ada);
+      await expect(
+        newApp.getByText(/before-the-move/),
+        "the mail in the old inbox arrives",
+      ).toBeVisible({ timeout: 120_000 });
+      expect(
+        lines.filter((l) => l.includes("own inbox not found") && l.includes(ada)),
+        "no empty inbox was published over the old one",
+      ).toEqual([]);
+
+      // Her old tier is in force on the new node: mail sent at it still lands.
+      await zedPage.waitForTimeout(61_000); // Zed's next one-minute token
+      await composeAndSend(zedApp, ada, "after-the-move", "sent at the lowered tier");
+      await expect(newApp.getByText(/after-the-move/)).toBeVisible({ timeout: 90_000 });
+
+      // A brand new identity on that node still publishes its inbox.
+      const fresh = `new${run}`;
+      await newPage.goto(PEER_BASE_URL);
+      await createIdentity(newPage, fresh);
+      await expect
+        .poll(() => lines.some((l) => l.includes("own inbox state loaded") && l.includes(fresh)), {
+          message: "the new identity's inbox is on the node",
+          timeout: 60_000,
+        })
+        .toBe(true);
+      expect(
+        lines.filter((l) => l.includes("own inbox not found") && l.includes(fresh)),
+        "creating published it, not the self-heal",
+      ).toEqual([]);
+    } finally {
+      for (const ctx of [zedCtx, oldCtx, newCtx]) await ctx.close().catch(() => {});
+      for (const stop of stopPumps) stop();
+    }
+  });
 });
 
 async function composeAndSend(
@@ -1866,7 +1988,11 @@ async function createIdentity(
   await expect(app.locator(".brand-name").first()).toContainText(APP_NAME, {
     timeout: 60_000,
   });
-  await app.locator('[data-testid="fm-id-create"]').click();
+  // On a node's first load the app looks for the data of older versions before
+  // it offers this; on a new node that can take longer than a click waits.
+  const create = app.locator('[data-testid="fm-id-create"]');
+  await expect(create).toBeVisible({ timeout: 90_000 });
+  await create.click();
   await app.locator('[data-testid="fm-create-alias-input"]').fill(alias);
   await app.locator('[data-testid="fm-create-submit"]').click();
   await app.locator('[data-testid="fm-create-confirm"]').click();

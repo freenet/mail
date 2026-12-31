@@ -1024,12 +1024,37 @@ pub(crate) fn migration_landed(addr: Addr, alias: String, aft: bool) {
     });
 }
 
-/// The signed initial state of `identity`'s inbox, with the given anti-flood
-/// policy (#85). The delegate signs it.
+/// The signed initial state of a new `identity`'s inbox, with the given
+/// anti-flood policy (#85). The delegate signs it.
 pub(crate) async fn initial_inbox_state(
     identity: &Identity,
     required_tier: freenet_mail_wire_v1::aft::Tier,
     max_age_secs: u64,
+) -> Result<Vec<u8>, DynError> {
+    let at = crate::inbox::initial_state_time(chrono::Utc::now());
+    empty_inbox_state(identity, required_tier, max_age_secs, at).await
+}
+
+/// The signed empty inbox the #288 self-heal publishes when `identity`'s own is
+/// not found: [`crate::inbox::PLACEHOLDER_TIER`], and dated at the epoch, before
+/// even an [`initial_inbox_state`]. So if the inbox exists after all, its
+/// settings win, also those of an owner who never changed them.
+#[cfg_attr(not(feature = "use-node"), allow(dead_code))]
+pub(crate) async fn placeholder_inbox_state(identity: &Identity) -> Result<Vec<u8>, DynError> {
+    empty_inbox_state(
+        identity,
+        crate::inbox::PLACEHOLDER_TIER,
+        identity.max_age_secs,
+        chrono::DateTime::UNIX_EPOCH,
+    )
+    .await
+}
+
+async fn empty_inbox_state(
+    identity: &Identity,
+    required_tier: freenet_mail_wire_v1::aft::Tier,
+    max_age_secs: u64,
+    at: chrono::DateTime<chrono::Utc>,
 ) -> Result<Vec<u8>, DynError> {
     use freenet_mail_wire_v1::inbox::{Inbox, InboxSettings};
     let settings = InboxSettings {
@@ -1038,7 +1063,6 @@ pub(crate) async fn initial_inbox_state(
         private: Default::default(),
         ..InboxSettings::default()
     };
-    let at = crate::inbox::initial_state_time(chrono::Utc::now());
     let (last_update, signature) =
         crate::inbox::sign_authority(identity.addr, &settings, at).await?;
     let inbox = Inbox::with_signature(
@@ -1089,14 +1113,43 @@ pub(crate) async fn publish_or_recover(identity: Identity, backed_up: bool) {
     }
 }
 
-/// The text shown when publishing a new or restored identity failed.
+/// List an identity restored from its recovery key or a backup file, and load
+/// its inbox. Unlike a new identity's, its inbox may well be on the network
+/// with mail waiting in it, so no empty one is published first: the contract
+/// checks incoming mail against the settings the node already holds, and an
+/// empty inbox with the default settings made it refuse the old inbox of an
+/// owner who had lowered the tier. If the node answers that there is none, the
+/// #288 self-heal publishes one, as on any later load.
+pub(crate) async fn restore(info: IdentityInfo) {
+    if info.confirmed {
+        crate::v2::owner::start(info.addr);
+    }
+    send_action(restore_action(info, cfg!(feature = "use-node")).await);
+}
+
+/// What [`restore`] hands to the node loop, or to the offline one, where the
+/// in-page delegate holds the identity and there is no inbox to look for.
+async fn restore_action(info: IdentityInfo, use_node: bool) -> NodeAction {
+    if use_node {
+        NodeAction::IdentityRestored {
+            loaded: Box::new(prepare(info).await),
+        }
+    } else {
+        NodeAction::CreateIdentity {
+            identity: Box::new(Identity::from_info(&info, crate::app::UserId::new())),
+            backed_up: true,
+        }
+    }
+}
+
+/// The text shown when publishing a new identity failed.
 fn publish_failure_text(alias: &str, error: &str) -> String {
     format!(
         "Couldn't finish setting up `{alias}`: {error}. It is saved, and its setup is retried automatically; if it doesn't appear, reload the page."
     )
 }
 
-/// Publish a new or restored identity ([`node_actions`]). Runs in a task; the
+/// Publish a new identity ([`node_actions`]). Runs in a task; the
 /// node work is handed to the node loop.
 pub(crate) async fn publish(identity: Identity, backed_up: bool) -> Result<(), DynError> {
     // Offline, the in-page delegate holds the identity and there is no node
@@ -1114,10 +1167,11 @@ pub(crate) async fn publish(identity: Identity, backed_up: bool) -> Result<(), D
     Ok(())
 }
 
-/// What the node loop does for a new or restored identity: PUT its v0.2.x
-/// inbox, then list the identity. The v0.2.x inbox is still needed: "Share
-/// address" gives its address, and importing a contact reads their keys from
-/// it. The v2 inbox is made by `v2::owner` ([`publish_or_recover`] starts it).
+/// What the node loop does for a new identity: PUT its v0.2.x inbox, then list
+/// the identity. The v0.2.x inbox is still needed: adding a contact by a v0.2.x
+/// address reads their keys from it (only a `v1-transition` build still shares
+/// such an address). The v2 inbox is made by `v2::owner`
+/// ([`publish_or_recover`] starts it).
 ///
 /// Only a build that sends the v0.2.x way (`v1_send`) also needs the token
 /// record and the token-generator delegate. The parameters of that delegate
@@ -1201,6 +1255,42 @@ mod tests {
                 1
             )
         );
+    }
+
+    /// A restored identity's inbox may be on the network with mail in it, so
+    /// restoring only looks for it: an empty one PUT first made the contract
+    /// refuse the old one if its owner had lowered the tier.
+    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
+    #[test]
+    fn restoring_an_identity_publishes_nothing_before_looking_for_its_inbox() {
+        use futures::executor::block_on;
+        let (info, _) =
+            block_on(ops::create_identity("restore-action".into(), String::new())).unwrap();
+        let addr = info.addr;
+        match block_on(restore_action(info, true)) {
+            NodeAction::IdentityRestored { loaded } => assert_eq!(loaded.info.addr, addr),
+            other => panic!("unexpected action {other:?}"),
+        }
+    }
+
+    /// The self-heal's empty inbox must take in any old inbox that turns up
+    /// later, and lose to its settings, also to those never changed since the
+    /// identity was created.
+    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
+    #[test]
+    fn the_self_heals_inbox_has_the_lowest_tier_and_loses_to_a_new_identitys() {
+        use freenet_mail_wire_v1::{aft::Tier, inbox::Inbox};
+        use futures::executor::block_on;
+        let (info, _) =
+            block_on(ops::create_identity("placeholder".into(), String::new())).unwrap();
+        let identity = Identity::from_info(&info, crate::app::UserId::new());
+        let read = |bytes: Vec<u8>| serde_json::from_slice::<Inbox>(&bytes).unwrap();
+        let placeholder = read(block_on(placeholder_inbox_state(&identity)).unwrap());
+        let new =
+            read(block_on(initial_inbox_state(&identity, identity.required_tier, 1)).unwrap());
+        assert_eq!(placeholder.settings.minimum_tier, Tier::Min1);
+        assert_eq!(placeholder.last_update, chrono::DateTime::UNIX_EPOCH);
+        assert!(placeholder.last_update < new.last_update);
     }
 
     /// Mail to a new identity needs its v2 inbox, so that is started with the

@@ -2328,7 +2328,7 @@ fn ImportForm() -> Element {
                                 kem: freenet_mail_protocol::KemSeed(kem),
                             };
                             // The mail delegate stores the keys; then the
-                            // identity's contracts are published.
+                            // identity's inbox is looked for on the network.
                             spawn(async move {
                                 let requested = alias_str.clone();
                                 let imported = crate::mail_delegate::ops::import_identity(
@@ -2361,14 +2361,8 @@ fn ImportForm() -> Element {
                                                 return;
                                             }
                                         }
-                                        let identity = Identity::from_info(&info, UserId::new());
-                                        // Restored from a recovery key or
-                                        // backup file, so the user
-                                        // demonstrably holds one.
                                         crate::app::identity_store::spawn_detached(
-                                            crate::app::identity_store::publish_or_recover(
-                                                identity, true,
-                                            ),
+                                            crate::app::identity_store::restore(info),
                                         );
                                         import_backup_form.write().0 = false;
                                         import_id_form.write().0 = false;
