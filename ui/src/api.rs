@@ -1989,8 +1989,9 @@ fn reclaim_flags_when_current(
 #[cfg(feature = "use-node")]
 const DECRYPT_RETRIES: u32 = 3;
 
-/// Inbox `key` has nothing left to decrypt: its messages can be joined with the
-/// copies v0.2.x saved of them ([`crate::migration::copies`]).
+/// Once inbox `key` has nothing left to decrypt, its messages can be joined with
+/// the copies v0.2.x saved of them ([`crate::migration::copies`]). While another
+/// batch is out, a copy's own message may be missing.
 #[cfg(feature = "use-node")]
 fn note_inbox_read(inboxes: &crate::app::InboxesData, key: &freenet_stdlib::prelude::ContractKey) {
     let model = inboxes
@@ -1998,6 +1999,7 @@ fn note_inbox_read(inboxes: &crate::app::InboxesData, key: &freenet_stdlib::prel
         .peek()
         .iter()
         .find(|e| e.borrow().key == *key)
+        .filter(|e| !e.borrow().decrypting())
         .cloned();
     if let Some((model, identity)) = model.zip(crate::inbox::InboxModel::contract_identity(key)) {
         crate::migration::copies::inbox_read(identity.addr, model);

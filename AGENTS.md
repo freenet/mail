@@ -419,10 +419,12 @@ normal operations, which never overwrite; `node.rs` is the real transport.
   has its scrub snapshot: earlier, a copy that is gone reads as one that never
   arrived, and scrub never runs. An archived copy has no send time or sender
   key, so it is matched by name, title, text, thread and "not sent after the
-  archiving", and takes one message at most. Documented limits: an unread message
-  that agrees with an archived one in all of these is taken for it, and a message
-  deleted in v0.2.x can return as unread, because v0.2.x records only its
-  position in the list.
+  archiving", and takes one message at most. Documented limits: a message, read
+  or not, that agrees with an archived copy in all of these is taken for it (a
+  copy archived from a saved copy has no thread and agrees with any); a sender's
+  clock that ran ahead can make an archived message read as sent afterwards, so
+  it is not matched; and a message deleted in v0.2.x can return as unread,
+  because v0.2.x records only its position in the list.
 - **The journal and markers are delegate items** (`ItemKind::MigrationJournal`,
   `MigrationMarker`), per origin and never exported.
 - **Scrub (`scrub.rs`) clears the old copy, after a backup:** it is compiled in

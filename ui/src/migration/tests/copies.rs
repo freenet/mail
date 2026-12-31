@@ -374,12 +374,43 @@ fn a_join_cut_off_anywhere_is_finished_by_the_next() {
         delegate.revive();
         joined(&delegate, &messages);
         assert_eq!(visible(&delegate), whole, "cut after {cuts} writes");
-        if cut.is_ok() {
+        if cut.is_ok_and(|joined| joined.left == 0) {
             break;
         }
         cuts += 1;
     }
     assert!(cuts >= 4, "{cuts}");
+}
+
+/// A full store refuses one kind: the copies of the other still join.
+#[test]
+fn a_refused_copy_does_not_hold_up_the_rest() {
+    let messages = [hi(1, SENT, None), hi(2, SENT + 1, None)];
+    let delegate = delegate();
+    let copy = read_copy(&messages[0], Some(SENT), SENT + MINUTE);
+    migrate(&delegate, ItemKind::Kept, &copy);
+    let refused = migrate(&delegate, ItemKind::Archived, &archived_copy(None));
+    delegate.faults.borrow_mut().capped = Some(ItemKind::Archived);
+    assert_eq!(joined(&delegate, &messages), Joined { moved: 1, left: 1 });
+    assert_eq!(ids(&delegate, ItemKind::Kept), [[1; 16]]);
+    assert_eq!(ids(&delegate, ItemKind::Archived), [refused]);
+}
+
+/// The page's three calls: without any of them copies stay beside their
+/// messages, and only a real node would show it.
+#[test]
+fn the_page_joins_once_recorded_and_whenever_an_inbox_is_read() {
+    let view = include_str!("../../app/migration_view.rs");
+    let code = function_code(view, "pub(crate) async fn after_listing");
+    let at = |call: &str| code.find(call).expect(call);
+    assert!(at("scrub::run(") < at("scrub::recorded("));
+    assert!(at("if recorded {") < at("copies::recorded("));
+    let api = include_str!("../../api.rs");
+    for reads in ["fn set_inbox_state(", "fn spawn_decrypt("] {
+        assert!(function_code(api, reads).contains("note_inbox_read(&inboxes, &key)"));
+    }
+    let note = function_code(api, "fn note_inbox_read(");
+    assert!(note.contains(".decrypting()") && note.contains("copies::inbox_read("));
 }
 
 /// An older row that answers on a later load brings the same copy again.

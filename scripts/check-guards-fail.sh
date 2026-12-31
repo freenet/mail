@@ -1342,6 +1342,9 @@ ut "copies: they wait for the snapshot" "$M/scrub.rs" \
     '!built_in || ledger.snapshot_rows.contains_key(&e.generation)' \
     '!built_in || !ledger.snapshot_rows.contains_key(&e.generation) || true' \
     copies_wait_for_the_snapshot_of_every_row
+ut "copies: a refused copy does not hold up the rest" "$M/copies.rs" \
+    'if matches!(e, CallError::Unknown(_)) {' 'if true {' \
+    a_refused_copy_does_not_hold_up_the_rest
 # End of the copies.
 guard "send asks the gate" "$STAGE/ui/src/app.rs" \
     '            migration_view::gate(user.read().logged_id().map(|i| i.confirmed))' \

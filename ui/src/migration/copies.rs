@@ -15,10 +15,14 @@
 //! are matched for certain, and every copy of a message goes (v0.2.x could save
 //! several). An archived copy has neither. It is matched by name, title, text,
 //! conversation and "not sent after it was archived", and it takes one message
-//! out of the inbox at most, so a second message with the same text stays.
-//! Documented limit: an unread message that agrees with an archived one in all
-//! of these is taken for it, because v0.2.x data cannot tell them apart. So is
-//! one that agrees with a read copy too old to name its send time.
+//! out of the inbox at most, so of two messages with the same text one stays.
+//! Documented limits, because v0.2.x data cannot tell these apart:
+//! - A message, read or not, that agrees with an archived copy in all of these
+//!   is taken for it, though the archived one may have been its twin. A copy
+//!   archived from a saved copy names no conversation and agrees with any. The
+//!   same goes for a read copy too old to name its send time.
+//! - If the sender's clock ran ahead by more than the time until the message was
+//!   archived, it reads as sent afterwards and is not matched.
 //!
 //! The copy of a message deleted here stays: of two rows for one message, the
 //! user may have deleted the one they took for the extra.
@@ -335,8 +339,16 @@ pub(crate) async fn join<S: MailStore>(
         .collect();
     let mut moved = 0;
     for (c, h) in pair(&copies, &held) {
-        if file(store, owner, &copies[c], &held[h].message).await? {
-            moved += 1;
+        match file(store, owner, &copies[c], &held[h].message).await {
+            Ok(done) => moved += usize::from(done),
+            Err(e) => {
+                crate::log::error(format!("a migrated copy was not joined: {e}"), None);
+                // A refusal is this copy's own. No answer would be the same
+                // for the rest, each after a long wait.
+                if matches!(e, CallError::Unknown(_)) {
+                    break;
+                }
+            }
         }
     }
     Ok(Joined {
