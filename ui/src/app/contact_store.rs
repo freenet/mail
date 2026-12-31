@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::address_book::{Contact, StoredContactKeys};
 use crate::mail_delegate::{CallError, ops};
+use crate::pending_saves::PendingSave;
 
 /// One contact as stored. `v` lets a later layout be told apart.
 #[derive(Serialize, Deserialize)]
@@ -501,7 +502,11 @@ impl<T> KeyQueue<T> {
 }
 
 thread_local! {
-    static WRITES: std::cell::RefCell<KeyQueue<Write>> = std::cell::RefCell::new(KeyQueue::new());
+    /// Each write with its count as a save in flight, held from when it is
+    /// queued until it is done: the writer reads before it stores, and a
+    /// reload then loses the write.
+    static WRITES: std::cell::RefCell<KeyQueue<(Write, PendingSave)>> =
+        std::cell::RefCell::new(KeyQueue::new());
 }
 
 /// Queue `write`; `true` when it is the first for its contact (so a writer
@@ -512,7 +517,8 @@ fn queue_write(vk: &[u8], write: Write) -> bool {
     if matches!(write, Write::Remove { .. }) {
         V2.with(|n| n.borrow_mut().remove(vk));
     }
-    WRITES.with(|w| w.borrow_mut().push(vk.to_vec(), write))
+    let in_flight = crate::pending_saves::begin();
+    WRITES.with(|w| w.borrow_mut().push(vk.to_vec(), (write, in_flight)))
 }
 
 /// Queue a save of `contact` (see [`queue_write`]).
@@ -533,7 +539,7 @@ async fn run_writes(vk: Vec<u8>) {
     loop {
         // Take what to do without holding the borrow across an await.
         let op = WRITES.with(|w| {
-            w.borrow().front(&vk).map(|op| match op {
+            w.borrow().front(&vk).map(|(op, _)| match op {
                 Write::Save { contact, name } => Write::Save {
                     contact: contact.clone(),
                     name: name.clone(),
@@ -1084,6 +1090,27 @@ mod tests {
         assert_eq!(&*saved.local_alias, "bob");
         block_on(remove(&vk)).unwrap();
         address_book::clear_for_test();
+    }
+
+    /// A contact write counts as pending from when it is queued. The writer
+    /// first reads what is stored, and a reload during that read lost a contact
+    /// just imported, while the page said nothing was in flight.
+    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
+    #[test]
+    fn a_contact_write_is_counted_as_pending_from_when_it_is_queued() {
+        use futures::executor::block_on;
+        let before = crate::pending_saves::pending();
+        let c = named(0x95, "queued");
+        let vk = c.ml_dsa_vk_bytes.clone();
+        assert!(queue_save(c));
+        assert_eq!(crate::pending_saves::pending(), before + 1);
+        let remove = Write::Remove {
+            alias: "queued".into(),
+        };
+        assert!(!queue_write(&vk, remove));
+        assert_eq!(crate::pending_saves::pending(), before + 2);
+        block_on(run_writes(vk));
+        assert_eq!(crate::pending_saves::pending(), before, "both answered");
     }
 
     /// What shows contacts redraws when a load ends, in the inbox (which reads
