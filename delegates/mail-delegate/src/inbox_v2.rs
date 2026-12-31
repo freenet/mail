@@ -968,12 +968,7 @@ fn contact_pass(
         }
     }
     if !rec.issued.contains_key(&contact) && rec.issued.len() >= MAX_CONTACT_PASSES {
-        // By the inbox's own time, which a revocation must outlast.
-        let owner_time = rec.max_owner_time;
-        prune_ledger(s, me, &mut rec, owner_time, None, true)?;
-        if rec.issued.len() >= MAX_CONTACT_PASSES {
-            forget_gone(s, me, &mut rec)?;
-        }
+        make_room(s, me, &mut rec, &mut rec_gen, true)?;
         if rec.issued.len() >= MAX_CONTACT_PASSES {
             return Err(fail(
                 FailureCode::CapReached,
@@ -984,7 +979,7 @@ fn contact_pass(
     }
     let (pass_id, mut e) = new_entry(me, &rec, Some(contact), PassClass::Contact, now, rng);
     e.established = established;
-    new_ledger_entry(s, me, &mut rec, &pass_id, &e, now)?;
+    new_ledger_entry(s, me, &mut rec, &mut rec_gen, &pass_id, &e)?;
     rec.issued.insert(contact, pass_id);
     rec.due.insert(contact, now);
     save(s, item(ItemKind::InboxV2, &me.addr, &[]), &rec, rec_gen)?;
@@ -1005,15 +1000,14 @@ fn new_ledger_entry(
     s: &mut Space<'_>,
     me: &Me,
     rec: &mut InboxRecord,
+    rec_gen: &mut u64,
     pass_id: &B16,
     e: &LedgerEntry,
-    now: u64,
 ) -> Result<(), Failure> {
     let at = item(ItemKind::PassLedger, &me.addr, pass_id.as_slice());
     match save(s, at.clone(), e, 0) {
         Err(f) if f.code == FailureCode::CapReached => {
-            let owner_time = rec.max_owner_time.max(now);
-            prune_ledger(s, me, rec, owner_time, None, true)?;
+            make_room(s, me, rec, rec_gen, true)?;
             save(s, at, e, 0)
         }
         other => other,
@@ -1046,16 +1040,46 @@ pub(crate) fn prunable(
     }
 }
 
-/// Delete the ledger entries that can go, looking at `limit` of them from
-/// where the last prune stopped (all of them with `None`).
-fn prune_ledger(
+/// Make room under a cap: delete every ledger entry that can go. That is by
+/// the time the inbox has signed, never the clock, which can be ahead of it:
+/// an inbox signed again must still carry the revocation or the count of a
+/// pass that is live at its time.
+fn make_room(
     s: &mut Space<'_>,
+    me: &Me,
+    rec: &mut InboxRecord,
+    rec_gen: &mut u64,
+    full: bool,
+) -> Result<(), Failure> {
+    let owner_time = rec.max_owner_time;
+    let gone = prune_ledger(s, me, rec, owner_time, None, full)?;
+    if gone.is_empty() {
+        return Ok(());
+    }
+    save(s, item(ItemKind::InboxV2, &me.addr, &[]), rec, *rec_gen)?;
+    *rec_gen = record(s, &me.addr)?.0;
+    delete_pruned(s, me, gone);
+    Ok(())
+}
+
+/// A ledger entry to delete, and its generation.
+type Pruned = (B16, u64);
+
+/// Take the ledger entries that can go out of `rec`, looking at `limit` of
+/// them from where the last prune stopped (all of them with `None`). The
+/// caller saves `rec`, then deletes them ([`delete_pruned`]): the other way
+/// round, a failure in between leaves names without an entry, which hold
+/// their places under the caps for good, or an old time without the
+/// revocations it still needs.
+#[must_use = "the entries are still to be deleted"]
+fn prune_ledger(
+    s: &Space<'_>,
     me: &Me,
     rec: &mut InboxRecord,
     owner_time: u64,
     limit: Option<usize>,
     full: bool,
-) -> Result<(), Failure> {
+) -> Result<Vec<Pruned>, Failure> {
     let (_, ids) = s.index(&crate::store::index_rel(
         ItemKind::PassLedger,
         Some(&me.addr),
@@ -1068,8 +1092,13 @@ fn prune_ledger(
         .pruned_to
         .map_or(0, |last| ids.partition_point(|id| *id <= last));
     let n = limit.unwrap_or(ids.len()).min(ids.len());
+    let mut gone = Vec::new();
     for pass_id in ids.iter().cycle().skip(start).take(n) {
-        rec.pruned_to = Some(*pass_id);
+        // A look at all of them leaves it, so that the record only shrinks:
+        // that saves even with the storage budget full.
+        if limit.is_some() {
+            rec.pruned_to = Some(*pass_id);
+        }
         let at = item(ItemKind::PassLedger, &me.addr, pass_id.as_slice());
         // One that will not read stays, and never holds the time back.
         let Ok(Some((generation, e))) = load::<LedgerEntry>(s, &at) else {
@@ -1078,7 +1107,7 @@ fn prune_ledger(
         if !prunable(rec, pass_id, &e, owner_time, full) {
             continue;
         }
-        crate::handlers::delete_item(s, at, generation)?;
+        gone.push((*pass_id, generation));
         rec.invites.remove(pass_id);
         if let Some(c) = e.issued_for
             && rec.issued.get(&c) == Some(pass_id)
@@ -1088,32 +1117,16 @@ fn prune_ledger(
             rec.absent_looks.remove(&c);
         }
     }
-    Ok(())
+    Ok(gone)
 }
 
-/// Drop the names of passes whose ledger entry is gone. A prune deletes the
-/// entries before the record is saved, so one that fails or is cut off leaves
-/// names that no later prune finds, and each would hold its place under a cap
-/// for good. An entry that only fails to read is still listed, and stays.
-fn forget_gone(s: &Space<'_>, me: &Me, rec: &mut InboxRecord) -> Result<(), Failure> {
-    let (_, listed) = s.index(&crate::store::index_rel(
-        ItemKind::PassLedger,
-        Some(&me.addr),
-    ))?;
-    let gone = |pass_id: &B16| {
+/// Delete what [`prune_ledger`] took out of the record, now saved. One that
+/// will not go now is found again by a later prune.
+fn delete_pruned(s: &mut Space<'_>, me: &Me, gone: Vec<Pruned>) {
+    for (pass_id, generation) in gone {
         let at = item(ItemKind::PassLedger, &me.addr, pass_id.as_slice());
-        matches!(s.read(&item_rel(&at)), Ok(None))
-            && (!listed.contains(pass_id.as_slice())
-                // Deleted, but for its place in the index.
-                || s.get(&crate::handlers::pending_rel(&at)).as_deref()
-                    == Some(crate::store::MARKER_DELETING))
-    };
-    rec.invites.retain(|pass_id, _| !gone(pass_id));
-    rec.issued.retain(|_, pass_id| !gone(pass_id));
-    let issued = &rec.issued;
-    rec.due.retain(|c, _| issued.contains_key(c));
-    rec.absent_looks.retain(|c, _| issued.contains_key(c));
-    Ok(())
+        let _ = crate::handlers::delete_item(s, at, generation);
+    }
 }
 
 pub fn issue_pass(
@@ -1144,13 +1157,9 @@ pub fn issue_pass(
             Ok(Reply::PassIssued(pass))
         }
         (_, Some(max_messages)) if max_messages > 0 => {
-            let (generation, mut rec) = record(s, addr)?;
+            let (mut generation, mut rec) = record(s, addr)?;
             if rec.invites.len() >= MAX_INVITES {
-                let owner_time = rec.max_owner_time;
-                prune_ledger(s, &me, &mut rec, owner_time.max(now), None, false)?;
-            }
-            if rec.invites.len() >= MAX_INVITES {
-                forget_gone(s, &me, &mut rec)?;
+                make_room(s, &me, &mut rec, &mut generation, false)?;
             }
             if rec.invites.len() >= MAX_INVITES {
                 return Err(fail(
@@ -1161,7 +1170,7 @@ pub fn issue_pass(
             let issued_for = contact.map(|c| ByteArray::new(c.0));
             let class = PassClass::Invite { max_messages };
             let (pass_id, e) = new_entry(&me, &rec, issued_for, class, now, &mut rng);
-            new_ledger_entry(s, &me, &mut rec, &pass_id, &e, now)?;
+            new_ledger_entry(s, &me, &mut rec, &mut generation, &pass_id, &e)?;
             rec.invites.insert(pass_id, 0);
             save(s, item(ItemKind::InboxV2, addr, &[]), &rec, generation)?;
             Ok(Reply::PassIssued(pass_of(&me, &pass_id, &e)))
@@ -1985,12 +1994,13 @@ pub(crate) fn owner_update(
         let newest = past.into_iter().rev().take(room);
         rec.tombstones.extend(newest.map(|(t, id)| (id, t)));
     }
+    let mut gone = Vec::new();
     if let Some(t) = new_time {
         // The time goes out with these tombstones, so what it moves out of
         // the window needs none.
         tombstones.retain(|_, sent| sent.saturating_add(w::WINDOW_BACK) >= t);
         // Ledger entries this time leaves with nothing to sign go.
-        prune_ledger(s, me, &mut rec, t, Some(PRUNE_PER_CALL), false)?;
+        gone = prune_ledger(s, me, &mut rec, t, Some(PRUNE_PER_CALL), false)?;
     }
     let used = uses(me, state, &tombstones, new_time.unwrap_or(held_time));
     for (id, n, _) in &used {
@@ -2022,6 +2032,7 @@ pub(crate) fn owner_update(
     }
     // Recorded before anything signed leaves.
     save(s, item(ItemKind::InboxV2, addr, &[]), &rec, rec_gen)?;
+    delete_pruned(s, me, gone);
     if let Some(v) = version {
         delta.owner = owner;
         // C1 fix round 1, S2: a usage entry is signed with the

@@ -486,18 +486,24 @@ dt "inbox v2: a use signed after the state's owner record is not counted from" "
 dt "inbox v2: a record with every list full still saves" "$D/store.rs" \
     'ItemKind::InboxV2 => MAX_RESPONSE_BYTES - RESPONSE_HEADROOM,' 'ItemKind::InboxV2 => MAX_ITEM_BYTES,' \
     a_record_with_every_list_full_still_saves
-dt "inbox v2: a pass whose entry is gone holds no place under the cap" "$D/inbox_v2.rs" \
-    'rec.issued.retain(|_, pass_id| !gone(pass_id));' 'let _ = &gone;' \
+dt "inbox v2: a full list is pruned by the inbox's time, not the clock" "$D/inbox_v2.rs" \
+    'let gone = prune_ledger(s, me, rec, owner_time, None, full)?;' \
+    'let gone = prune_ledger(s, me, rec, owner_time.max(clock(s)?), None, full)?;' \
+    a_full_invite_list_keeps_what_the_inbox_still_needs,a_full_ledger_makes_room_from_lapsed_passes
+dt "inbox v2: a full list's names go before their entries" "$D/inbox_v2.rs" \
+    'save(s, item(ItemKind::InboxV2, &me.addr, &[]), rec, *rec_gen)?;' \
+    'delete_pruned(s, me, gone.clone()); save(s, item(ItemKind::InboxV2, &me.addr, &[]), rec, *rec_gen)?;' \
     a_prune_that_was_cut_off_holds_no_place_under_the_caps
-dt "inbox v2: a pass that only fails to read keeps its place" "$D/inbox_v2.rs" \
-    '&& (!listed.contains(pass_id.as_slice())' '&& (true' \
-    a_prune_that_was_cut_off_holds_no_place_under_the_caps
-dt "inbox v2: a pass the index lost keeps its place while it reads" "$D/inbox_v2.rs" \
-    'matches!(s.read(&item_rel(&at)), Ok(None))' 'true' \
-    a_prune_that_was_cut_off_holds_no_place_under_the_caps
-dt "inbox v2: a pass that is gone leaves no count of absent looks" "$D/inbox_v2.rs" \
-    'rec.absent_looks.retain(|c, _| issued.contains_key(c));' 'let _ = &issued;' \
-    a_prune_that_was_cut_off_holds_no_place_under_the_caps
+dt "inbox v2: a prune that makes no room is still recorded" "$D/inbox_v2.rs" \
+    'save(s, item(ItemKind::InboxV2, &me.addr, &[]), rec, *rec_gen)?;' 'let _ = &rec;' \
+    a_full_ledger_makes_room_from_lapsed_passes
+dt "inbox v2: a look at the whole ledger adds nothing to the record" "$D/inbox_v2.rs" \
+    'if limit.is_some() {' 'if true {' \
+    a_full_ledger_makes_room_from_lapsed_passes
+dt "inbox v2: a time is recorded before the entries it gives up go" "$D/inbox_v2.rs" \
+    'save(s, item(ItemKind::InboxV2, addr, &[]), &rec, rec_gen)?;' \
+    'delete_pruned(s, me, gone.clone()); save(s, item(ItemKind::InboxV2, addr, &[]), &rec, rec_gen)?;' \
+    a_time_that_is_not_saved_prunes_nothing
 dt "inbox v2: a stranger's tombstone that gave way leaves the record" "$D/inbox_v2.rs" \
     '.filter(|(id, t)| !in_window(t) && !dropped.contains(id))' '.filter(|(_, t)| !in_window(t))' \
     a_strangers_tombstone_that_gave_way_leaves_the_record
@@ -566,8 +572,7 @@ dt "inbox v2: a replaced pass nobody got is never pushed" "$D/inbox_v2.rs" \
     'established = e.reached_contact();' 'established = true;' \
     a_replaced_pass_nobody_was_seen_to_get_sends_nothing
 dt "inbox v2: a full ledger gives up lapsed passes" "$D/inbox_v2.rs" \
-    'prune_ledger(s, me, rec, owner_time, None, true)?;' \
-    'prune_ledger(s, me, rec, owner_time, None, false)?;' \
+    'make_room(s, me, rec, rec_gen, true)?;' 'make_room(s, me, rec, rec_gen, false)?;' \
     a_full_ledger_makes_room_from_lapsed_passes
 dt "inbox v2: a lapsed pass stays until it is replaced" "$D/inbox_v2.rs" \
     'dead && full' 'dead || full' \
@@ -631,7 +636,8 @@ dt "inbox v2: invites have their own cap" "$D/inbox_v2.rs" \
                 return Err(' '            if false {
                 return Err(' invites_never_fill_the_pass_ledger
 dt "inbox v2: the ledger is pruned as time moves" "$D/inbox_v2.rs" \
-    'prune_ledger(s, me, &mut rec, t, Some(PRUNE_PER_CALL), false)?;' 'let _ = PRUNE_PER_CALL;' \
+    'gone = prune_ledger(s, me, &mut rec, t, Some(PRUNE_PER_CALL), false)?;' \
+    'gone.clear(); let _ = PRUNE_PER_CALL;' \
     the_ledger_is_pruned_as_time_moves
 dt "inbox v2: dead held passes give way at the cap" "$D/inbox_v2.rs" \
     '} else if pruned || prune_held(s, &me.addr)? == 0 {' '} else if true {' \
