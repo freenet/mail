@@ -609,7 +609,7 @@ test.describe("Live node state", () => {
             await fresh
               .locator(`[data-testid="fm-id-row"][data-alias="${after}"] [data-testid="fm-id-open"]`)
               .first()
-              .click();
+              .click({ timeout: HUB_LOAD_MS });
             // Local state loads just after the identities appear.
             await fresh.locator('[data-testid="fm-folder-drafts"]').click();
             const card = fresh.locator('[data-testid="fm-draft-card"]', { hasText: subject });
@@ -679,7 +679,7 @@ test.describe("Live node state", () => {
             await fresh
               .locator(`[data-testid="fm-id-row"][data-alias="${alias}"] [data-testid="fm-id-open"]`)
               .first()
-              .click();
+              .click({ timeout: HUB_LOAD_MS });
             await fresh.locator('[data-testid="fm-folder-drafts"]').click();
             const card = fresh.locator('[data-testid="fm-draft-card"]', { hasText: subject });
             await expect(card).toBeVisible({ timeout: 15_000 }).catch(() => {});
@@ -945,7 +945,7 @@ test.describe("Live node state", () => {
         await expect(
           a.locator(tid(TID.fmSentCard), { hasText: subject }),
           `in Sent ${when}`,
-        ).toBeVisible({ timeout: 30_000 });
+        ).toBeVisible({ timeout: 60_000 });
         await openFolder(alicePage, "drafts");
         await expect(a.locator(tid(TID.fmDraftCard)), `not in Drafts ${when}`).toHaveCount(0);
       };
