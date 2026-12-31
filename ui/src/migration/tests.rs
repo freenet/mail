@@ -2921,4 +2921,5 @@ fn scenario_walking_the_captured_replies_again_adds_nothing() {
     assert_eq!(delegate.list(ItemKind::Archived, Some(alice())).len(), 1);
 }
 
+mod copies;
 mod scrub;

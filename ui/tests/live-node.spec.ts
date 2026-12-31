@@ -1,19 +1,29 @@
 import {
   test,
   expect,
-  type Browser,
   type BrowserContext,
   type FrameLocator,
   type Page,
-  type TestInfo,
 } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { APP_NAME } from "./app-name";
+import {
+  app,
+  attachEvidence,
+  importContact,
+  open,
+  openIdentity,
+  recordEvidence,
+  shareOf,
+} from "./live-harness";
 
 // Live-node E2E spec.
+//
+// Only for what needs the v0.2.x way of sending: it cannot run once the UI
+// embeds a release's delegate. What does not need it is in
+// `live-state.spec.ts`.
 //
 // Drives the production `use-node` webapp through the AFT permission
 // flow against the isolated 2-node Freenet network spun up by
@@ -69,15 +79,12 @@ test.describe.configure({ retries: 0 });
 // same iso net — without per-test suffixes, test 2's "alice" creation
 // hits `Identity::get_alias` Some-branch (alias already registered),
 // `pending` never sets, and `fm-create-confirm` never renders.
-const ALIAS_T1_ALICE = "alice1";
 const ALIAS_T2_ALICE = "alice2";
 const ALIAS_T2_BOB = "bob2";
 const ALIAS_T3_ALICE = "alice3";
 const ALIAS_T3_BOB = "bob3";
 const ALIAS_T4_ALICE = "alice4";
 const ALIAS_T4_BOB = "bob4";
-const ALIAS_T5_ALICE = "alice5";
-const ALIAS_T5_BOB = "bob5";
 const ALIAS_T6_ALICE = "alice6";
 const ALIAS_T6_BOB = "bob6";
 const ALIAS_T7_ALICE = "alice7";
@@ -88,108 +95,10 @@ const ALIAS_T9_ALICE = "alice9";
 const ALIAS_T9_BOB = "bob9";
 // #289 reply-after-add-from-message: distinct from every other test's pair so
 // the identities created here don't already exist on the shared iso node when
-// another test (e.g. #157, which owns alice5/bob5) creates its own — a
-// pre-existing identity boots the app into the mailbox with no create button.
+// another test creates its own — a pre-existing identity boots the app into the
+// mailbox with no create button.
 const ALIAS_T10_ALICE = "alice10";
 const ALIAS_T10_BOB = "bob10";
-// #288 own-inbox holding regression: distinct alias so the node hasn't
-// already cached this inbox from an earlier test (which would mask the
-// subscribe-before-get bug — the contract would already be locally held).
-const ALIAS_T11_BOB = "bob11";
-type Evidence = {
-  newContext: Browser["newContext"];
-  contexts: BrowserContext[];
-  lines: string[];
-  // Taken when a context closes: tests close theirs in `finally`, before
-  // `afterEach` can look at a page. Written out only if the test failed.
-  snapshots: { name: string; body: string | Buffer; contentType: string }[];
-};
-const EVIDENCE = new WeakMap<Browser, Evidence>();
-
-async function snapshotPages(ctx: BrowserContext, label: string, ev: Evidence) {
-  for (const [j, page] of ctx.pages().entries()) {
-    if (page.isClosed()) continue;
-    const name = `${label}-page${j}`;
-    const shot = await page.screenshot({ fullPage: true }).catch(() => null);
-    if (shot) ev.snapshots.push({ name: `${name}.png`, body: shot, contentType: "image/png" });
-    const app = await page
-      .$("iframe#app")
-      .then((el) => el?.contentFrame() ?? null)
-      .catch(() => null);
-    const html = await (app ?? page.mainFrame()).content().catch(() => null);
-    if (html) ev.snapshots.push({ name: `${name}.html`, body: html, contentType: "text/html" });
-  }
-}
-
-function watchContext(ctx: BrowserContext, ev: Evidence) {
-  const label = `ctx${ev.contexts.length}`;
-  ev.contexts.push(ctx);
-  const close = ctx.close.bind(ctx);
-  ctx.close = async (options) => {
-    await snapshotPages(ctx, label, ev);
-    return close(options);
-  };
-  const watchPage = (p: Page) => {
-    p.on("console", (m) =>
-      ev.lines.push(`[${label}:${m.type()}] ${m.text()}`),
-    );
-    p.on("pageerror", (e) => ev.lines.push(`[${label}:pageerror] ${e.message}`));
-    // A page that restarts mid-test loses its in-memory state; these say why.
-    p.on("framenavigated", (f) =>
-      ev.lines.push(
-        `[${label}:navigated] ${f === p.mainFrame() ? "top" : "frame"} ${f.url()}`,
-      ),
-    );
-    p.on("crash", () => ev.lines.push(`[${label}:crash]`));
-    // A dialog listener turns off Playwright's own handling, so do what it
-    // does: let a leave-page prompt through and dismiss anything else.
-    p.on("dialog", (d) => {
-      ev.lines.push(`[${label}:dialog] ${d.type()} ${d.message()}`);
-      void (d.type() === "beforeunload" ? d.accept() : d.dismiss()).catch(() => {});
-    });
-    p.on("close", () => ev.lines.push(`[${label}:close]`));
-  };
-  ctx.pages().forEach(watchPage);
-  ctx.on("page", watchPage);
-}
-
-async function recordEvidence(browser: Browser, context: BrowserContext) {
-  const ev: Evidence = {
-    newContext: browser.newContext.bind(browser),
-    contexts: [],
-    lines: [],
-    snapshots: [],
-  };
-  EVIDENCE.set(browser, ev);
-  watchContext(context, ev);
-  browser.newContext = async (options) => {
-    const ctx = await ev.newContext(options);
-    watchContext(ctx, ev);
-    return ctx;
-  };
-}
-
-async function attachEvidence(browser: Browser, testInfo: TestInfo) {
-  const ev = EVIDENCE.get(browser);
-  if (!ev) return;
-  browser.newContext = ev.newContext;
-  EVIDENCE.delete(browser);
-  if (testInfo.status === testInfo.expectedStatus) return;
-  // Written as files: test-results/ is uploaded, and an attachment with only
-  // a body is kept by a reporter, which CI does not upload.
-  const keep = async (name: string, body: string | Buffer, contentType: string) => {
-    const file = testInfo.outputPath(name);
-    fs.writeFileSync(file, body);
-    await testInfo.attach(name, { path: file, contentType });
-  };
-  for (const [i, ctx] of ev.contexts.entries()) {
-    await snapshotPages(ctx, `ctx${i}`, ev);
-  }
-  for (const snap of ev.snapshots) await keep(snap.name, snap.body, snap.contentType);
-  await keep("console.txt", ev.lines.join("\n"), "text/plain");
-  console.log(`── console of failed test "${testInfo.title}" ──`);
-  for (const line of ev.lines) console.log(line);
-}
 
 test.describe("Live node E2E", () => {
   test.skip(
@@ -220,221 +129,6 @@ test.describe("Live node E2E", () => {
   // with retries: 0, so the config's `trace: "on-first-retry"` never fires.
   test.afterEach(async ({ browser }, testInfo) => {
     await attachEvidence(browser, testInfo);
-  });
-
-  test("create identity → reload persists → drives permission flow", async ({
-    page,
-  }) => {
-    // Pump permission responses in the background: any time the gateway
-    // surfaces a pending nonce, auto-click index 0 (the "allow" button).
-    // Ends when the test scope ends.
-    const stopPermissionPump = startPermissionPump();
-
-    try {
-      await page.goto("");
-
-      const app = page.frameLocator("iframe#app");
-      await expect(
-        app.locator(".brand-name").first(),
-        "APP_NAME brand block",
-      ).toContainText(APP_NAME, { timeout: 60_000 });
-
-      // ── Step 1: create identity ─────────────────────────────────────
-      // Pre-login first-run shows two action-cards. Click the create one,
-      // which lands on the alias-input form; the legacy "John Smith"
-      // placeholder is replaced with `e.g. mira`.
-      await app.locator('[data-testid="fm-id-create"]').click();
-      await app
-        .locator('[data-testid="fm-create-alias-input"]')
-        .fill(ALIAS_T1_ALICE);
-      // Form stage's "Generate" button → reveal stage → "Continue to inbox".
-      await app.locator('[data-testid="fm-create-submit"]').click();
-      await app.locator('[data-testid="fm-create-confirm"]').click();
-
-      // Regression for #76: identity must appear without a manual
-      // reload. PR #88 fixed `LoginController.updated` not firing on
-      // CreateIdentity. The reload-tolerant fallback this test used
-      // to carry hid the bug — assert directly that alice is visible
-      // within the first-run keygen + delegate round-trip window.
-      const alice = app.locator(
-        `[data-testid="fm-id-row"][data-alias="${ALIAS_T1_ALICE}"]`,
-      );
-      await expect(
-        alice,
-        "identity must appear without reload (regression for #76)",
-      ).toBeVisible({ timeout: 30_000 });
-
-      // ── Step 2: reload-persistence (covers PR #37) ────────────────
-      await page.reload();
-      const appAfterReload = page.frameLocator("iframe#app");
-      await expect(
-        appAfterReload.locator(".brand-name").first(),
-        "app re-mounts after reload",
-      ).toContainText(APP_NAME, { timeout: 60_000 });
-      await expect(
-        appAfterReload.locator(
-          `[data-testid="fm-id-row"][data-alias="${ALIAS_T1_ALICE}"]`,
-        ),
-        "identity persists across reload",
-      ).toBeVisible({ timeout: 30_000 });
-
-      // ── Step 3: the identity was created by the mail delegate ─────
-      // The page holds no seeds, so the identity that survived the reload
-      // above can only live in the unified mail delegate. Prove that
-      // delegate's own code ran on this node: the first time a node runs a
-      // delegate it compiles the module and logs "Module cache miss —
-      // compiling" with the code hash (info level, freenet >= 0.2.151).
-      // Fresh iso nodes start with an empty module cache, so the line is
-      // always there, and it names exactly the candidate the UI embeds.
-      // (A UI `log::info` line would not do: in the browser it goes to the
-      // console only, never to the gateway log.)
-      const candidateHash = fs
-        .readFileSync(
-          path.join(
-            __dirname,
-            "..",
-            "..",
-            "published-contract",
-            "candidate",
-            "mail_delegate_code_hash",
-          ),
-          "utf8",
-        )
-        .trim();
-      expect(candidateHash, "candidate code hash is committed").not.toBe("");
-      await expect
-        .poll(
-          () =>
-            logHasLineWith(GW_LOG_DIR, ["Module cache miss", candidateHash]),
-          {
-            message:
-              "expected the gateway to compile and run the mail delegate " +
-              `(code hash ${candidateHash})`,
-            timeout: 30_000,
-          },
-        )
-        .toBe(true);
-
-      // ── Step 4: regression for #78 (Init/CreateIdentity race) ─────
-      // The lazy-init delegate fix (6757631) treats a missing secret
-      // as `IdentityManagement::default()`, so a CreateIdentity that
-      // wins the race against Init must NOT log `secret not found`
-      // anymore. Symptom on regression: identity appears to commit
-      // but then doesn't persist; gateway log is the canonical
-      // signal.
-      expect(
-        grepLog(/secret not found/),
-        "no `secret not found` (regression for #78 — Init/CreateIdentity race)",
-      ).toBe(false);
-
-      // ── Step 5: regression for #77 (export download blocked) ──────
-      // freenet-core#4008 (`allow-downloads` in iframe sandbox) shipped
-      // in v0.2.54. PR #194 then moved the actual download to a
-      // shell-page proxy: the sandboxed app-frame has an opaque origin
-      // and `<a download>` either silently fails (Firefox) or saves
-      // unreachably (Chrome). Inside the iframe the app posts the
-      // payload to the parent shell via `__freenet_shell__: true,
-      // type: "download"`; the gateway shell page does the actual
-      // download from its own origin (handler in freenet-core
-      // path_handlers.rs).
-      //
-      // Asserting `page.waitForEvent("download")` is brittle here —
-      // depends on which frame fires the event under the shell-proxy
-      // path. The contract that PR #194 ships is the postMessage
-      // payload itself, so assert on that instead. Install the listener
-      // on the shell page BEFORE the click so we don't race the post.
-      // Two-step pattern: install captures the next matching message on
-      // `window.__fm_proxy_download__`; await polls for it.
-      //
-      // Since the copyable-recovery-key change the "↓" button opens the
-      // backup panel instead of downloading at once: the download is the
-      // panel's secondary "Download as .txt" action, carrying the
-      // `fmail-key-1:` recovery key as text/plain rather than JSON.
-      await page.evaluate(() => {
-        const w = window as unknown as { __fm_proxy_download__?: unknown };
-        w.__fm_proxy_download__ = undefined;
-        window.addEventListener("message", function handler(ev: MessageEvent) {
-          const data = ev.data as Record<string, unknown> | null;
-          if (!data || typeof data !== "object") return;
-          if (data.__freenet_shell__ !== true || data.type !== "download")
-            return;
-          window.removeEventListener("message", handler);
-          let text = "";
-          try {
-            text = typeof data.base64 === "string" ? atob(data.base64) : "";
-          } catch {
-            text = "";
-          }
-          w.__fm_proxy_download__ = {
-            filename: String(data.filename ?? ""),
-            mimeType: String(data.mimeType ?? ""),
-            text,
-          };
-        });
-      });
-      await appAfterReload
-        .locator(
-          `[data-testid="fm-id-row"][data-alias="${ALIAS_T1_ALICE}"] [data-testid="fm-id-backup"]`,
-        )
-        .click();
-      const backupPanel = appAfterReload.locator('[data-testid="fm-backup-panel"]');
-      await expect(backupPanel, "backup panel opens from the row").toBeVisible();
-
-      // Copy inside the real sandboxed iframe. Either the browser
-      // confirms ("Copied.") or the shell proxy took it (unconfirmed);
-      // what must never happen is a claimed success that failed, so a
-      // visible "Couldn't copy" is the only failing outcome.
-      await backupPanel.locator('[data-testid="fm-backup-copy"]').click();
-      await expect(
-        backupPanel.locator('[data-testid="fm-backup-status"]'),
-        "copy reports an outcome",
-      ).toContainText(/Copied\.|Sent to your clipboard through Freenet/);
-      await expect(
-        backupPanel.locator('[data-testid="fm-backup-status"]'),
-      ).not.toContainText("Couldn't copy");
-
-      await backupPanel.locator('[data-testid="fm-backup-download"]').click();
-      const proxyMessage = await page
-        .waitForFunction(
-          () => {
-            const w = window as unknown as { __fm_proxy_download__?: unknown };
-            return w.__fm_proxy_download__;
-          },
-          undefined,
-          { timeout: 10_000 },
-        )
-        .then(
-          (handle) =>
-            handle.jsonValue() as Promise<{
-              filename: string;
-              mimeType: string;
-              text: string;
-            }>,
-        );
-      expect(
-        proxyMessage.filename,
-        "backup filename matches freenet-identity-<alias>.txt (regression for #77)",
-      ).toMatch(/freenet-identity-.+\.txt/);
-      expect(proxyMessage.mimeType, "backup proxied as text/plain").toBe(
-        "text/plain",
-      );
-      expect(
-        proxyMessage.text.trim(),
-        "downloaded file is the one-line recovery key",
-      ).toMatch(/^fmail-key-1:[1-9A-HJ-NP-Za-km-z]+$/);
-
-      // Only the explicit confirmation marks the identity as backed up.
-      await backupPanel.locator('[data-testid="fm-backup-saved"]').click();
-      await expect(
-        backupPanel.locator('[data-testid="fm-backup-saved-note"]'),
-      ).toBeVisible();
-      await appAfterReload
-        .locator('[data-testid="fm-backup-modal"]')
-        .getByRole("button", { name: "Close", exact: true })
-        .click();
-    } finally {
-      stopPermissionPump();
-    }
   });
 
   // Cross-node send: alice on gw (7510), bob on peer (7511). Each
@@ -641,92 +335,6 @@ test.describe("Live node E2E", () => {
       await aliceCtx.close().catch(() => {});
       await bobCtx.close().catch(() => {});
       stopGwPump();
-      stopPeerPump();
-    }
-  });
-
-  // Regression for #288: a node must hold (subscribe to) its OWN inbox.
-  //
-  // The bug: identity load issued a bare `ContractRequest::Subscribe` for
-  // the inbox before any GET. The node rejects a Subscribe for a contract
-  // it doesn't already hold ("contract WASM not cached locally"), so the
-  // owner never cached its own inbox — it rendered empty and, because no
-  // peer held it either, every cross-node GET returned NotFound (recipients
-  // couldn't fetch the inbox at all). Fix: load via GET-with-subscribe so
-  // the node fetches state AND registers as a holder/subscriber in one op.
-  //
-  // The signal is node-local and precedes any send, so this test only
-  // creates an identity on the peer and inspects the peer log. The gate:
-  //   - NEGATIVE: peer log must NOT contain a `Rejecting SUBSCRIBE … not
-  //     cached locally` for bob's inbox (the exact broken symptom).
-  //   - POSITIVE: bob opens his own inbox and the app does not surface a
-  //     `ContractResponse(NotFound)` for it in the console.
-  test("node holds its own inbox — no subscribe-before-get reject (#288)", async ({
-    browser,
-  }) => {
-    test.skip(
-      !PEER_BASE_URL,
-      "requires FREENET_EMAIL_BASE_URL to include the contract id",
-    );
-    const stopPeerPump = startPermissionPump(ISO_PEER_ORIGIN);
-    const bobCtx = await browser.newContext();
-    const bobPage = await bobCtx.newPage();
-    // Capture console so a NotFound for bob's own inbox is observable
-    // (the exact error the live browser repro showed under the bug).
-    const consoleErrors: string[] = [];
-    bobPage.on("console", (msg) => {
-      if (msg.type() === "error") consoleErrors.push(msg.text());
-    });
-
-    try {
-      await bobPage.goto(PEER_BASE_URL);
-      await createIdentity(bobPage, ALIAS_T11_BOB);
-
-      // The load path must NOT bare-Subscribe before GET. On regression the
-      // peer logs `Rejecting SUBSCRIBE: contract WASM not cached locally`.
-      // Poll a little — load is async after the identity row appears.
-      const sawReject = await (async () => {
-        const deadline = Date.now() + 20_000;
-        const re =
-          /Rejecting SUBSCRIBE: contract WASM not cached locally|Cannot subscribe to contract .*: contract WASM\/parameters not cached locally/;
-        while (Date.now() < deadline) {
-          if (grepPeerLog(re)) return true;
-          await new Promise((r) => setTimeout(r, 1_000));
-        }
-        return grepPeerLog(re);
-      })();
-      expect(
-        sawReject,
-        "peer must NOT reject a subscribe-before-get for the inbox (regression for #288)",
-      ).toBe(false);
-
-      // Bob opens his own inbox. The shell renders regardless (identity is
-      // local); the gate is that no NotFound for his inbox fires — i.e. the
-      // GET-with-subscribe actually resolved against a held contract.
-      const bobApp = bobPage.frameLocator("iframe#app");
-      await bobApp
-        .locator(
-          `[data-testid="fm-id-row"][data-alias="${ALIAS_T11_BOB}"] [data-testid="fm-id-open"]`,
-        )
-        .first()
-        .click();
-      await expect(
-        bobApp.locator('[data-testid="fm-compose-btn"]'),
-        "bob's mailbox mounts (compose button visible)",
-      ).toBeVisible({ timeout: 30_000 });
-
-      // Allow the inbox GET round trip to settle, then assert no NotFound
-      // for the inbox surfaced in the console.
-      await bobPage.waitForTimeout(5_000);
-      const notFound = consoleErrors.filter((t) =>
-        /ContractResponse\(NotFound/.test(t),
-      );
-      expect(
-        notFound,
-        `bob's own inbox must not GET NotFound (regression for #288). errors: ${notFound.join(" | ")}`,
-      ).toEqual([]);
-    } finally {
-      await bobCtx.close().catch(() => {});
       stopPeerPump();
     }
   });
@@ -1504,131 +1112,6 @@ test.describe("Live node E2E", () => {
     }
   });
 
-  // #157 / #180 regression: turning on the verified-sender bypass
-  // toggle in Settings → AFT must dispatch a signed `ModifySettings`
-  // delta to the inbox contract — without it the change is local-only
-  // and senders keep paying the AFT cost. The bypass itself is a
-  // recipient-side policy; this test exercises the ON path's wire
-  // dispatch:
-  //   1. Alice creates an identity, imports bob as a verified contact
-  //   2. Alice opens her inbox + Settings → AFT
-  //   3. Alice flicks the verified-skip toggle ON
-  //   4. The webapp emits `UpdateVerifiedBypass dispatched … allow=true`
-  //      (signed ModifySettings → inbox contract) and the toggle's
-  //      `data-state` flips to "on"
-  // Sender-side cost-avoidance (bob sends without minting + alice
-  // receives) is a separate test gated on AFT cap configurability
-  // (#85 / #179) — once those land, an inverted assertion can verify
-  // the bypass actually frees sends through a depleted cap.
-  test("verified-skip toggle dispatches ModifySettings + flips state (#157)", async ({
-    page,
-  }) => {
-    const stopPermissionPump = startPermissionPump();
-    let bypassDispatched = false;
-    page.on("console", (m) => {
-      if (
-        /UpdateVerifiedBypass dispatched for `.+` allow=true \(#157\)/.test(
-          m.text(),
-        )
-      ) {
-        bypassDispatched = true;
-      }
-    });
-
-    try {
-      await page.goto("");
-      const app = page.frameLocator("iframe#app");
-      await expect(app.locator(".brand-name").first()).toContainText(APP_NAME, {
-        timeout: 60_000,
-      });
-
-      // Create alice + import bob (synthetic contact card — we don't
-      // need a real second peer for this test, just an entry whose VK
-      // alice's settings can list as verified).
-      await createIdentity(page, ALIAS_T5_ALICE);
-
-      // Generate bob's share card by spinning a second browser context
-      // long enough to read his bs58 inbox address. The actual cross-
-      // node send + receive isn't exercised here; we just need bob's
-      // VK in alice's verified-senders set.
-      const bobCtx = await page.context().browser()!.newContext();
-      try {
-        const bobPage = await bobCtx.newPage();
-        await bobPage.goto(PEER_BASE_URL);
-        await createIdentity(bobPage, ALIAS_T5_BOB);
-        const bobApp = bobPage.frameLocator("iframe#app");
-        await bobApp
-          .locator(
-            `[data-testid="fm-id-row"][data-alias="${ALIAS_T5_BOB}"] [data-testid="fm-id-share"]`,
-          )
-          .click();
-        const bobShare = bobApp.locator('[data-testid="fm-share-modal"]');
-        await bobShare.waitFor({ timeout: 5_000 });
-        const bobCard = (await bobShare.getAttribute("data-share-text")) ?? "";
-        expect(bobCard).toMatch(/^[1-9A-HJ-NP-Za-km-z]{43,44}\nverify: /);
-
-        // Alice imports bob (verified).
-        await app.locator('[data-testid="fm-contact-import"]').click();
-        await app
-          .locator('[data-testid="fm-import-contact-modal"] textarea')
-          .fill(bobCard);
-        await app
-          .locator('input[placeholder="e.g. Alice (work)"]')
-          .fill(ALIAS_T5_BOB);
-        const verifyCheck = app.locator('[data-testid="fm-verify-check"]');
-        // Post-#249 the verify-check renders after the import-time Get
-        // on bob's inbox returns.
-        await verifyCheck.waitFor({ timeout: 30_000 });
-        await verifyCheck.click();
-        await app.locator('[data-testid="fm-import-submit"]').click();
-        await expect(
-          app.locator(
-            `[data-testid="contact-row"][data-alias="${ALIAS_T5_BOB}"]`,
-          ),
-          "bob5 imported as verified contact",
-        ).toBeVisible({ timeout: 15_000 });
-      } finally {
-        await bobCtx.close().catch(() => {});
-      }
-
-      // Open alice's inbox so the Settings button is reachable.
-      await app
-        .locator(
-          `[data-testid="fm-id-row"][data-alias="${ALIAS_T5_ALICE}"] [data-testid="fm-id-open"]`,
-        )
-        .first()
-        .click();
-      await app.locator('[data-testid="fm-settings-btn"]').click();
-      await app
-        .locator('[data-testid="fm-settings-nav-item"][data-screen="aft"]')
-        .click();
-
-      // Flick the verified-skip toggle ON. The toggle's `data-state`
-      // is "off" by default; after click it must flip to "on" AND the
-      // webapp must dispatch a ModifySettings delta (asserted via the
-      // console log marker).
-      const toggle = app.locator('[data-testid="fm-aft-verified-skip-toggle"]');
-      await toggle.waitFor({ timeout: 10_000 });
-      await expect(toggle).toHaveAttribute("data-state", "off");
-      await toggle.click();
-      await expect(toggle).toHaveAttribute("data-state", "on", {
-        timeout: 5_000,
-      });
-
-      await expect
-        .poll(() => bypassDispatched, {
-          message:
-            "expected `UpdateVerifiedBypass dispatched … allow=true (#157)` " +
-            "console log within 10s of toggle click — otherwise the wire " +
-            "dispatch path didn't fire and the bypass is local-only",
-          timeout: 10_000,
-        })
-        .toBe(true);
-    } finally {
-      stopPermissionPump();
-    }
-  });
-
   // #221: post-#85 the recipient's `InboxSettings.minimum_tier` is
   // mutable, but contact cards encode the tier at share time. Without
   // sender-side dynamic tier resolution, alice would mint at the
@@ -2330,425 +1813,6 @@ test.describe("Live node E2E", () => {
     },
   );
 
-  test("two tabs changing different settings keep both (compare-and-swap merge)", async ({
-    browser,
-  }) => {
-    // Settings live in the mail delegate on the node, shared by every tab.
-    // Each tab writes only the fields it changed, over compare-and-swap, so
-    // a tab holding an older copy must not undo another tab's change.
-    const stopPump = startPermissionPump();
-    const ctx = await browser.newContext();
-    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
-    const alias = `settab${run}`;
-    const openSettingsScreen = async (
-      page: import("@playwright/test").Page,
-      screen: string,
-    ) => {
-      const app = page.frameLocator("iframe#app");
-      await expect(app.locator(".brand-name").first()).toContainText(APP_NAME, {
-        timeout: 60_000,
-      });
-      await app
-        .locator(
-          `[data-testid="fm-id-row"][data-alias="${alias}"] [data-testid="fm-id-open"]`,
-        )
-        .first()
-        .click();
-      await app.locator('[data-testid="fm-settings-btn"]').click();
-      await app
-        .locator(`[data-testid="fm-settings-nav-item"][data-screen="${screen}"]`)
-        .click();
-      return app;
-    };
-    try {
-      const tabA = await ctx.newPage();
-      await tabA.goto("");
-      await createIdentity(tabA, alias);
-      // Tab B loads now, so its copy of the settings predates tab A's change.
-      const tabB = await ctx.newPage();
-      await tabB.goto("");
-      const appB = await openSettingsScreen(tabB, "appearance");
-      const appA = await openSettingsScreen(tabA, "inbox");
-
-      await appA.locator('[data-testid="fm-thread-view-select"]').selectOption("compact");
-      await appB
-        .locator(".fm-row-set", { hasText: "Color theme" })
-        .locator("select")
-        .selectOption("dark");
-
-      // A fresh tab must see both changes. A write that replaced the whole
-      // record would leave one of them missing for good.
-      const tabC = await ctx.newPage();
-      await expect
-        .poll(
-          async () => {
-            await tabC.goto("");
-            const inbox = await openSettingsScreen(tabC, "inbox");
-            // The stored settings load just after the identities appear, so
-            // give each value time to settle before reading it.
-            const viewSelect = inbox.locator('[data-testid="fm-thread-view-select"]');
-            await expect(viewSelect).toHaveValue("compact", { timeout: 15_000 }).catch(() => {});
-            const view = await viewSelect.inputValue();
-            await inbox
-              .locator('[data-testid="fm-settings-nav-item"][data-screen="appearance"]')
-              .click();
-            const themeSelect = inbox
-              .locator(".fm-row-set", { hasText: "Color theme" })
-              .locator("select");
-            await expect(themeSelect).toHaveValue("dark", { timeout: 15_000 }).catch(() => {});
-            const theme = await themeSelect.inputValue();
-            return `${view}/${theme}`;
-          },
-          { timeout: 90_000, intervals: [1_000] },
-        )
-        .toBe("compact/dark");
-    } finally {
-      await ctx.close().catch(() => {});
-      stopPump();
-    }
-  });
-
-  test("a renamed identity's draft and settings persist across reload", async ({
-    browser,
-  }) => {
-    // Local state is stored under the identity's address, not its alias.
-    // Writes made under the NEW alias after a rename must reach the same
-    // identity's items and come back after a reload (a lookup by the old
-    // alias failed every such write with "no identity").
-    const stopPump = startPermissionPump();
-    const ctx = await browser.newContext();
-    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
-    const before = `rnold${run}`;
-    const after = `rnnew${run}`;
-    const subject = `renamed draft ${run}`;
-    try {
-      const page = await ctx.newPage();
-      await page.goto("");
-      await createIdentity(page, before);
-      const app = page.frameLocator("iframe#app");
-
-      // Rename.
-      await app
-        .locator(`[data-testid="fm-id-row"][data-alias="${before}"] [data-testid="fm-id-rename"]`)
-        .click();
-      await app.locator('[data-testid="fm-rename-input"]').fill(after);
-      await app.locator('[data-testid="fm-rename-submit"]').click();
-      await expect(
-        app.locator(`[data-testid="fm-id-row"][data-alias="${after}"]`),
-        "the row shows the new alias",
-      ).toBeVisible({ timeout: 30_000 });
-
-      // Under the new alias: save a draft, and change a setting.
-      await app
-        .locator(`[data-testid="fm-id-row"][data-alias="${after}"] [data-testid="fm-id-open"]`)
-        .first()
-        .click();
-      await app.locator('[data-testid="fm-compose-btn"]').click();
-      const sheet = app.locator('[data-testid="fm-compose-sheet"]');
-      await sheet.locator('input[placeholder="alias or address"]').fill(after);
-      await sheet.locator('input[placeholder="subject"]').fill(subject);
-      await sheet.locator("textarea.sheet-textarea").fill("written after the rename");
-      // Wait until the delegate has acknowledged the debounced autosave of
-      // what is on screen before closing.
-      await expect(sheet, "the draft is stored").toHaveAttribute("data-autosave", "saved", {
-        timeout: 30_000,
-      });
-      await sheet.locator(".sheet-x").click();
-      await expect(sheet).toHaveCount(0);
-      await app.locator('[data-testid="fm-settings-btn"]').click();
-      await app
-        .locator('[data-testid="fm-settings-nav-item"][data-screen="inbox"]')
-        .click();
-      await app.locator('[data-testid="fm-thread-view-select"]').selectOption("compact");
-
-      // After a reload both are still there, under the renamed identity.
-      await expect
-        .poll(
-          async () => {
-            await page.reload();
-            const fresh = page.frameLocator("iframe#app");
-            await expect(fresh.locator(".brand-name").first()).toContainText(APP_NAME, {
-              timeout: 60_000,
-            });
-            await fresh
-              .locator(`[data-testid="fm-id-row"][data-alias="${after}"] [data-testid="fm-id-open"]`)
-              .first()
-              .click();
-            // Local state loads just after the identities appear.
-            await fresh.locator('[data-testid="fm-folder-drafts"]').click();
-            const card = fresh.locator('[data-testid="fm-draft-card"]', { hasText: subject });
-            await expect(card).toBeVisible({ timeout: 15_000 }).catch(() => {});
-            const draft = (await card.count()) > 0 ? "draft" : "no-draft";
-            await fresh.locator('[data-testid="fm-settings-btn"]').click();
-            await fresh
-              .locator('[data-testid="fm-settings-nav-item"][data-screen="inbox"]')
-              .click();
-            const viewSelect = fresh.locator('[data-testid="fm-thread-view-select"]');
-            await expect(viewSelect).toHaveValue("compact", { timeout: 15_000 }).catch(() => {});
-            return `${draft}/${await viewSelect.inputValue()}`;
-          },
-          { timeout: 120_000, intervals: [2_000] },
-        )
-        .toBe("draft/compact");
-    } finally {
-      await ctx.close().catch(() => {});
-      stopPump();
-    }
-  });
-
-  test("a draft edited just before the compose sheet closes is saved", async ({ browser }) => {
-    // The autosave is debounced (500 ms) and ran in a task owned by the
-    // compose sheet: closing the sheet within the debounce cancelled it,
-    // so the last edit lived only in the page and was gone on reload.
-    const stopPump = startPermissionPump();
-    const ctx = await browser.newContext();
-    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
-    const alias = `fl${run}`;
-    const subject = `closed fast ${run}`;
-    try {
-      const page = await ctx.newPage();
-      await page.goto("");
-      await createIdentity(page, alias);
-      const app = page.frameLocator("iframe#app");
-      await app
-        .locator(`[data-testid="fm-id-row"][data-alias="${alias}"] [data-testid="fm-id-open"]`)
-        .first()
-        .click();
-      await app.locator('[data-testid="fm-compose-btn"]').click();
-      const sheet = app.locator('[data-testid="fm-compose-sheet"]');
-      await sheet.locator('input[placeholder="alias or address"]').fill(alias);
-      await sheet.locator("textarea.sheet-textarea").fill("first words");
-      await expect(sheet, "the first edit is stored").toHaveAttribute("data-autosave", "saved", {
-        timeout: 30_000,
-      });
-      // The last edit, then close at once: well inside the debounce.
-      await sheet.locator('input[placeholder="subject"]').fill(subject);
-      await sheet.locator(".sheet-x").click();
-      await expect(sheet).toHaveCount(0);
-      // The close hands the edit to a task that outlives the sheet; a reload
-      // before the node answers it would end that task with the page. Wait
-      // for the page to say every save is answered, never for a fixed time.
-      await expect(
-        app.locator("html"),
-        "the page says no save is still in flight",
-      ).toHaveAttribute("data-pending-saves", "0", { timeout: 30_000 });
-
-      await expect
-        .poll(
-          async () => {
-            await page.reload();
-            const fresh = page.frameLocator("iframe#app");
-            await expect(fresh.locator(".brand-name").first()).toContainText(APP_NAME, {
-              timeout: 60_000,
-            });
-            await fresh
-              .locator(`[data-testid="fm-id-row"][data-alias="${alias}"] [data-testid="fm-id-open"]`)
-              .first()
-              .click();
-            await fresh.locator('[data-testid="fm-folder-drafts"]').click();
-            const card = fresh.locator('[data-testid="fm-draft-card"]', { hasText: subject });
-            await expect(card).toBeVisible({ timeout: 15_000 }).catch(() => {});
-            return (await card.count()) > 0 ? "saved" : "lost";
-          },
-          { timeout: 120_000, intervals: [2_000] },
-        )
-        .toBe("saved");
-    } finally {
-      await ctx.close().catch(() => {});
-      stopPump();
-    }
-  });
-
-  test("an identity left at the reveal step gets its contracts on the next load", async ({
-    browser,
-  }) => {
-    // Creating an identity stores it in the mail delegate at once; its
-    // inbox and token-record contracts are published only when the user
-    // presses Continue on the reveal step. If the tab is reloaded before
-    // that, the next load lists the identity and GETs both contracts, the
-    // node answers NotFound (nobody holds them), and the #288 self-heal
-    // re-PUTs them. Without that, the identity would be listed but could
-    // neither receive nor send.
-    const stopPump = startPermissionPump();
-    const ctx = await browser.newContext();
-    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
-    const alias = `reveal${run}`;
-    try {
-      const page = await ctx.newPage();
-      const lines: string[] = [];
-      page.on("console", (msg) => lines.push(msg.text()));
-      await page.goto("");
-      const app = page.frameLocator("iframe#app");
-      await expect(app.locator(".brand-name").first()).toContainText(APP_NAME, {
-        timeout: 60_000,
-      });
-      await app.locator('[data-testid="fm-id-create"]').click();
-      await app.locator('[data-testid="fm-create-alias-input"]').fill(alias);
-      await app.locator('[data-testid="fm-create-submit"]').click();
-      // The reveal step: the delegate holds the identity now.
-      await expect(app.locator('[data-testid="fm-create-confirm"]')).toBeVisible({
-        timeout: 30_000,
-      });
-
-      // Leave without pressing Continue.
-      await page.reload();
-      const reloaded = page.frameLocator("iframe#app");
-      await expect(
-        reloaded.locator(`[data-testid="fm-id-row"][data-alias="${alias}"]`),
-        "the created identity is listed after the reload",
-      ).toBeVisible({ timeout: 60_000 });
-
-      const healed = (what: string) =>
-        lines.some(
-          (t) =>
-            t.includes(`own ${what} not found on the network`) &&
-            t.includes(`alias=\`${alias}\``) &&
-            t.includes("self-heal"),
-        );
-      await expect
-        .poll(() => healed("inbox") && healed("AFT record"), {
-          message: "both contracts were re-published on the next load",
-          timeout: 180_000,
-          intervals: [2_000],
-        })
-        .toBe(true);
-      // The lines above are logged as each re-PUT is SENT. Reloading before
-      // the node has stored them cancels them, and the next load then (rightly)
-      // self-heals again, so wait for the node to acknowledge both PUTs.
-      const stored = (what: string) =>
-        lines.some(
-          (t) =>
-            t.includes(`own ${what} re-published`) &&
-            t.includes(`alias=\`${alias}\``) &&
-            t.includes("self-heal stored"),
-        );
-      await expect
-        .poll(() => stored("inbox") && stored("AFT record"), {
-          message: "the node acknowledged both self-heal PUTs",
-          timeout: 120_000,
-          intervals: [1_000],
-        })
-        .toBe(true);
-      // And they are held now: a further load FINDS the inbox (a positive
-      // signal, not the mere absence of a self-heal line). Later lines are
-      // read from `mark` on, so nothing logged before is discarded.
-      const mark = lines.length;
-      const since = () => lines.slice(mark);
-      await page.reload();
-      await expect(
-        page
-          .frameLocator("iframe#app")
-          .locator(`[data-testid="fm-id-row"][data-alias="${alias}"]`),
-      ).toBeVisible({ timeout: 60_000 });
-      // Both contracts are found (a positive signal for each), so the check
-      // below runs after both answers, not before a late one.
-      const loaded = (line: string) =>
-        since().some((t) => t.includes(line) && t.includes(`alias=\`${alias}\``));
-      await expect
-        .poll(() => loaded("own inbox state loaded") && loaded("own AFT record loaded"), {
-          message: "the next load found the self-healed inbox and AFT record on the node",
-          timeout: 120_000,
-          intervals: [2_000],
-        })
-        .toBe(true);
-      expect(
-        since().some(
-          (t) =>
-            t.includes("not found on the network") &&
-            t.includes(`alias=\`${alias}\``) &&
-            t.includes("self-heal"),
-        ),
-        "after the self-heal the contracts are found, not re-published again",
-      ).toBe(false);
-      // Checked last, over every line of the test: a self-heal PUT that
-      // failed after the first poll passed still shows up here.
-      const failed = lines.filter((t) => t.includes("re-PUT failed") && t.includes(alias));
-      expect(failed, `no self-heal PUT failed: ${failed.join(" | ")}`).toEqual([]);
-    } finally {
-      await ctx.close().catch(() => {});
-      stopPump();
-    }
-  });
-
-  test("the identities hub's actions do not move while the rows and the migration report load", async ({
-    browser,
-  }) => {
-    // A press that lands while the page re-lays itself out is lost without
-    // an error, so the buttons must stay where the user first sees them.
-    // The page records every position each action button has had, in every
-    // animation frame from the first one it is visible in.
-    const stopPump = startPermissionPump();
-    const ctx = await browser.newContext();
-    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
-    const alias = `layout${run}`;
-    const actions = ["fm-id-create", "fm-id-restore"];
-    try {
-      const page = await ctx.newPage();
-      await page.goto("");
-      await createIdentity(page, alias);
-      await ctx.addInitScript((ids) => {
-        type Box = { x: number; y: number; w: number; h: number };
-        const seen: Record<string, { first: Box; last: Box }> = {};
-        const sample = () => {
-          for (const id of ids) {
-            const el = document.querySelector(`[data-testid="${id}"]`);
-            if (!el) continue;
-            const r = el.getBoundingClientRect();
-            const box = { x: r.left, y: r.top, w: r.width, h: r.height };
-            const e = seen[id];
-            if (!e) seen[id] = { first: box, last: box };
-            else e.last = box;
-          }
-          requestAnimationFrame(sample);
-        };
-        requestAnimationFrame(sample);
-        (window as unknown as { __actionPositions: typeof seen }).__actionPositions = seen;
-      }, actions);
-
-      await page.reload();
-      const app = page.frameLocator("iframe#app");
-      await expect(
-        app.locator(`[data-testid="fm-id-row"][data-alias="${alias}"]`),
-        "the identity's row has loaded",
-      ).toBeVisible({ timeout: 60_000 });
-      await expect(
-        app.locator('[data-testid="fm-migration-report"]'),
-        "the migration report has loaded",
-      ).toBeAttached({ timeout: 60_000 });
-      // Let any later layout change land before reading what was recorded.
-      await page.waitForTimeout(1_000);
-
-      const frame = await (await page.locator("iframe#app").elementHandle())!.contentFrame();
-      const seen = await frame!.evaluate(
-        () =>
-          (window as unknown as {
-            __actionPositions: Record<string, { first: Box; last: Box }>;
-          }).__actionPositions,
-      );
-      // What matters to a user: a press aimed at the button where it was
-      // first visible still lands on it once the hub has loaded. (The page's
-      // own few-pixel entrance animation and the font swap move it within
-      // its own bounds; the rows and the report moved it by a whole row.)
-      const inside = (b: Box, px: number, py: number) =>
-        px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h;
-      for (const id of actions) {
-        const e = seen[id];
-        expect(e, `${id} was seen`).toBeDefined();
-        expect(
-          inside(e.last, e.first.x + e.first.w / 2, e.first.y + e.first.h / 2),
-          `${id}: a press at its first position misses it now (${JSON.stringify(e)})`,
-        ).toBe(true);
-        expect(
-          inside(e.first, e.last.x + e.last.w / 2, e.last.y + e.last.h / 2),
-          `${id}: it moved away from where it was first seen (${JSON.stringify(e)})`,
-        ).toBe(true);
-      }
-    } finally {
-      await ctx.close().catch(() => {});
-      stopPump();
-    }
-  });
-
   // Last: it replaces the peer with an empty node.
   test("an identity restored on a new node gets the mail in its old inbox, also with a lowered tier", async ({
     browser,
@@ -2757,7 +1821,7 @@ test.describe("Live node E2E", () => {
     // The contract then refused the old inbox, whose mail had come in at the
     // lower tier its owner had chosen, so that mail never arrived.
     test.skip(!PEER_BASE_URL, "needs FREENET_EMAIL_BASE_URL to include the contract id");
-    test.setTimeout(780_000);
+    test.setTimeout(600_000);
     const { config, repeatEachIndex } = test.info();
     expect(
       config.workers === 1 || repeatEachIndex === 0,
@@ -2765,21 +1829,22 @@ test.describe("Live node E2E", () => {
     ).toBe(true);
     const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
     const [ada, zed] = [`ada${run}`, `zed${run}`];
-    const row = (app: FrameLocator, alias: string) =>
-      app.locator(`[data-testid="fm-id-row"][data-alias="${alias}"]`).first();
+    const row = (a: FrameLocator, alias: string) =>
+      a.locator(`[data-testid="fm-id-row"][data-alias="${alias}"]`).first();
     const stopPumps = [startPermissionPump(ISO_GW_ORIGIN), startPermissionPump(ISO_PEER_ORIGIN)];
     const zedCtx = await browser.newContext();
     const oldCtx = await browser.newContext();
     const newCtx = await browser.newContext();
     try {
-      const zedPage = await zedCtx.newPage();
-      const oldPage = await oldCtx.newPage();
+      const [zedPage, oldPage] = await Promise.all([
+        open(zedCtx, BASE_URL),
+        open(oldCtx, PEER_BASE_URL),
+      ]);
       const oldLines: string[] = [];
       oldPage.on("console", (m) => oldLines.push(m.text()));
-      await Promise.all([zedPage.goto(""), oldPage.goto(PEER_BASE_URL)]);
       await Promise.all([createIdentity(zedPage, zed), createIdentity(oldPage, ada)]);
-      const zedApp = zedPage.frameLocator("iframe#app");
-      const oldApp = oldPage.frameLocator("iframe#app");
+      const zedApp = app(zedPage);
+      const oldApp = app(oldPage);
 
       // Ada's recovery key and contact card.
       await row(oldApp, ada).locator('[data-testid="fm-id-backup"]').click();
@@ -2787,14 +1852,10 @@ test.describe("Live node E2E", () => {
       await backup.locator('[data-testid="fm-backup-reveal"]').click();
       const key = (await backup.locator('[data-testid="fm-backup-key"]').innerText()).trim();
       await backup.locator(".modal-x").click();
-      await row(oldApp, ada).locator('[data-testid="fm-id-share"]').click();
-      const share = oldApp.locator('[data-testid="fm-share-modal"]');
-      await share.waitFor();
-      const card = (await share.getAttribute("data-share-text")) ?? "";
-      await share.locator(".modal-x").click();
+      const card = await shareOf(oldPage, ada);
 
       // She lowers her tier, then Zed adds her (which reads the tier) and writes.
-      await row(oldApp, ada).locator('[data-testid="fm-id-open"]').click();
+      await openIdentity(oldPage, ada);
       await oldApp.locator('[data-testid="fm-settings-btn"]').click();
       await oldApp.locator('[data-testid="fm-settings-nav-item"][data-screen="aft"]').click();
       await oldApp.locator('[data-testid="fm-aft-tier"][data-tier="Min1"]').click();
@@ -2805,14 +1866,8 @@ test.describe("Live node E2E", () => {
         .toBe(true);
       await oldApp.locator('[data-testid="fm-settings-back"]').click();
       await zedPage.waitForTimeout(3_000);
-      await zedApp.locator('[data-testid="fm-contact-import"]').click();
-      await zedApp.locator('[data-testid="fm-import-contact-modal"] textarea').fill(card);
-      await zedApp.locator('input[placeholder="e.g. Alice (work)"]').fill(ada);
-      const verify = zedApp.locator('[data-testid="fm-verify-check"]');
-      await verify.waitFor({ timeout: 60_000 });
-      await verify.click();
-      await zedApp.locator('[data-testid="fm-import-submit"]').click();
-      await row(zedApp, zed).locator('[data-testid="fm-id-open"]').click();
+      await importContact(zedPage, card, ada, true);
+      await openIdentity(zedPage, zed);
       await composeAndSend(zedApp, ada, "before-the-move", "waiting in the old inbox");
       await expect(oldApp.getByText(/before-the-move/)).toBeVisible({ timeout: 90_000 });
       await oldCtx.close();
@@ -2824,7 +1879,7 @@ test.describe("Live node E2E", () => {
       const newPage = await newCtx.newPage();
       const lines: string[] = [];
       newPage.on("console", (m) => lines.push(m.text()));
-      const newApp = newPage.frameLocator("iframe#app");
+      const newApp = app(newPage);
       await expect(async () => {
         await newPage.goto(PEER_BASE_URL);
         await expect(newApp.locator('[data-testid="fm-id-restore"]')).toBeVisible({
@@ -2836,7 +1891,7 @@ test.describe("Live node E2E", () => {
       await newApp.locator('[data-testid="fm-restore-alias"]').fill(ada);
       await newApp.locator('[data-testid="fm-restore-submit"]').click();
       await expect(row(newApp, ada)).toBeVisible({ timeout: 60_000 });
-      await row(newApp, ada).locator('[data-testid="fm-id-open"]').click();
+      await openIdentity(newPage, ada);
       await expect(
         newApp.getByText(/before-the-move/),
         "the mail in the old inbox arrives",
@@ -2850,36 +1905,6 @@ test.describe("Live node E2E", () => {
       await zedPage.waitForTimeout(61_000); // Zed's next one-minute token
       await composeAndSend(zedApp, ada, "after-the-move", "sent at the lowered tier");
       await expect(newApp.getByText(/after-the-move/)).toBeVisible({ timeout: 90_000 });
-
-      // A restored identity that has no inbox anywhere gets one.
-      const none = `none${run}`;
-      // With new keys each time: a repeat must not find the last run's inbox.
-      const backupFile = JSON.parse(
-        fs.readFileSync(
-          path.join(__dirname, "../src/app/testdata/identity-backup-v2.json"),
-          "utf8",
-        ),
-      );
-      for (const seed of ["ml_dsa_seed", "ml_kem_seed"]) {
-        backupFile.keys[seed] = [...randomBytes(backupFile.keys[seed].length)];
-      }
-      await newPage.goto(PEER_BASE_URL);
-      await newApp.locator('[data-testid="fm-id-restore"]').click({ timeout: 90_000 });
-      await newApp
-        .locator('[data-testid="fm-restore-file"]')
-        .setInputFiles({
-          name: "backup.json",
-          mimeType: "application/json",
-          buffer: Buffer.from(JSON.stringify(backupFile)),
-        });
-      await newApp.locator('[data-testid="fm-restore-alias"]').fill(none);
-      await newApp.locator('[data-testid="fm-restore-submit"]').click();
-      await expect
-        .poll(() => lines.some((l) => l.includes("own inbox re-published") && l.includes(none)), {
-          message: "the node stored an inbox for the identity that had none",
-          timeout: 180_000,
-        })
-        .toBe(true);
 
       // A brand new identity on that node still publishes its inbox.
       const fresh = `new${run}`;
@@ -2927,7 +1952,8 @@ async function composeAndSend(
 /**
  * A wait for `page` to log that it holds the token record of the new identity
  * `alias`; make it before creating the identity. The v0.2.x way of sending
- * refuses to send until then, and the identity's row shows earlier.
+ * refuses to send until then, and the identity's row shows earlier. A record
+ * the node did not hold on load is put again, and logs the second line instead.
  */
 function tokenRecordLoaded(
   page: import("@playwright/test").Page,
@@ -2936,7 +1962,9 @@ function tokenRecordLoaded(
   let loaded = false;
   page.on("console", (m) => {
     const line = m.text();
-    loaded ||= line.includes("AFT.set_identity_contract") && line.includes(`\`${alias}\``);
+    loaded ||=
+      (line.includes("AFT.set_identity_contract") || line.includes("own AFT record re-published")) &&
+      line.includes(`\`${alias}\``);
   });
   return () =>
     expect
@@ -2955,7 +1983,7 @@ async function createIdentity(
   alias: string,
 ) {
   const app = page.frameLocator("iframe#app");
-  const recordLoaded = tokenRecordLoaded(page, alias);
+  let recordLoaded = tokenRecordLoaded(page, alias);
   // Topbar carries the brand name in both pre-login and the mailbox.
   await expect(app.locator(".brand-name").first()).toContainText(APP_NAME, {
     timeout: 60_000,
@@ -2975,6 +2003,9 @@ async function createIdentity(
   try {
     await expect(target).toBeVisible({ timeout: 15_000 });
   } catch {
+    // The new page has to load the record itself: what the old one logged
+    // does not count.
+    recordLoaded = tokenRecordLoaded(page, alias);
     await page.reload();
     const reloaded = page.frameLocator("iframe#app");
     await expect(reloaded.locator(".brand-name").first()).toContainText(
@@ -2988,8 +2019,6 @@ async function createIdentity(
   }
   await recordLoaded();
 }
-
-type Box = { x: number; y: number; w: number; h: number };
 
 interface PendingPrompt {
   nonce: string;
@@ -3129,35 +2158,6 @@ function coreRelayBugDetected(): boolean {
   const sig =
     /relay_update_broadcast_error|relay_update_streaming_broadcast_error|missing contract parameters|failed to claim (?:stream from )?orphan/;
   return grepLog(sig) || grepPeerLog(sig);
-}
-
-/**
- * True if one line of a gateway log file contains every needle
- * (case-insensitive). Reads whole files, unlike `grepLogDir`'s tail
- * window, so it finds lines written early in the run.
- */
-function logHasLineWith(dir: string, needles: string[]): boolean {
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return false;
-  }
-  const want = needles.map((n) => n.toLowerCase());
-  for (const ent of entries) {
-    if (!ent.isFile() || !ent.name.startsWith("freenet.")) continue;
-    let text: string;
-    try {
-      text = fs.readFileSync(path.join(dir, ent.name), "utf8");
-    } catch {
-      continue;
-    }
-    for (const line of text.split("\n")) {
-      const l = line.toLowerCase();
-      if (want.every((n) => l.includes(n))) return true;
-    }
-  }
-  return false;
 }
 
 function grepLogDir(dir: string, re: RegExp): boolean {

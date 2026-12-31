@@ -1,7 +1,31 @@
-import { test, expect, type BrowserContext, type Page, type FrameLocator, type Locator } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { APP_NAME } from "./app-name";
+import {
+  addContact,
+  addressOf,
+  app,
+  attachEvidence,
+  BASE_URL,
+  clickSend,
+  closeSettings,
+  compose,
+  CONTRACT_ID,
+  createIdentity,
+  GW,
+  importContact,
+  oldAddressOf,
+  open,
+  openIdentity,
+  PEER,
+  PEER_URL,
+  pump,
+  recordEvidence,
+  send,
+  settings,
+  shareOf,
+  tid,
+} from "./live-harness";
 import { TID } from "./testids";
 
 // Inbox v2 between two real nodes, the gateway and the peer of the harness
@@ -10,8 +34,9 @@ import { TID } from "./testids";
 // message crosses the network:
 //
 //  * what Share gives, whole, in both forms on the other node: "Add a contact"
-//    (Alice adds Bob) and "Import contact" (Bob imports Erin and writes to
-//    her), and a v0.2.x address, which v0.2.x users still have, in Import;
+//    (Alice adds Bob) and "Import contact" (Bob imports Erin and, after a
+//    reload, writes to her), and a v0.2.x address, which v0.2.x users still
+//    have, in Import;
 //  * first contact through Bob's new-contacts queue (Open), which Bob
 //    accepts from the queue view (that sends Alice a pass), then mail both
 //    ways by pass;
@@ -38,11 +63,6 @@ import { TID } from "./testids";
 // (decision 17), so a test cannot shorten it. A renewal travels the way the
 // pass mail above does.
 
-const GW = `http://127.0.0.1:${process.env.FREENET_ISO_GW_PORT ?? ""}`;
-const PEER = `http://127.0.0.1:${process.env.FREENET_ISO_PEER_PORT ?? ""}`;
-const BASE_URL = process.env.FREENET_EMAIL_BASE_URL ?? "";
-const CONTRACT_ID = BASE_URL.match(/\/v1\/contract\/web\/([^/]+)\//)?.[1] ?? "";
-const PEER_URL = `${PEER}/v1/contract/web/${CONTRACT_ID}/`;
 const PEER_LOG_DIR = process.env.FREENET_ISO_PEER_LOG_DIR ?? "";
 // The inbox's notification reaches Bob's delegate, which drains at once.
 const NOTIFY_BOUND_MS = 120_000;
@@ -50,202 +70,6 @@ const NOTIFY_BOUND_MS = 120_000;
 const TAB_CLOSED_WAIT_MS = 1_100_000;
 
 test.describe.configure({ retries: 0 });
-
-const tid = (id: string) => `[data-testid="${id}"]`;
-
-/** Answer every host prompt with its first button (Allow). */
-function pump(origin: string): () => void {
-  const answered = new Set<string>();
-  const tick = async () => {
-    try {
-      const res = await fetch(`${origin}/permission/pending`, { headers: { Origin: origin } });
-      if (!res.ok) return;
-      for (const p of (await res.json()) as { nonce: string }[]) {
-        if (answered.has(p.nonce)) continue;
-        answered.add(p.nonce);
-        await fetch(`${origin}/permission/${p.nonce}/respond`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Origin: origin },
-          body: JSON.stringify({ index: 0 }),
-        });
-      }
-    } catch {
-      // The node can be busy while it registers a delegate.
-    }
-  };
-  const id = setInterval(tick, 200);
-  return () => clearInterval(id);
-}
-
-const app = (page: Page): FrameLocator => page.frameLocator("iframe#app");
-
-/** What each page logged, for `createIdentity`. */
-const consoleOf = new WeakMap<Page, string[]>();
-
-async function open(ctx: BrowserContext, url: string): Promise<Page> {
-  const page = await ctx.newPage();
-  const lines: string[] = [];
-  consoleOf.set(page, lines);
-  page.on("console", (m) => lines.push(m.text()));
-  await page.goto(url);
-  await expect(app(page).locator(".brand-name").first()).toContainText(APP_NAME, {
-    timeout: 60_000,
-  });
-  return page;
-}
-
-async function createIdentity(page: Page, alias: string) {
-  const a = app(page);
-  const inboxesReady = () =>
-    (consoleOf.get(page) ?? []).filter((l) => l.includes("inbox v2: own inbox ready")).length;
-  const readyBefore = inboxesReady();
-  await a.locator(tid(TID.fmIdCreate)).click();
-  await a.locator('[data-testid="fm-create-alias-input"]').fill(alias);
-  await a.locator('[data-testid="fm-create-submit"]').click();
-  await a.locator('[data-testid="fm-create-confirm"]').click();
-  await expect(a.locator(`${tid(TID.fmIdRow)}[data-alias="${alias}"]`)).toBeVisible({
-    timeout: 60_000,
-  });
-  // The row also shows after a failed setup, so look at the setup itself.
-  const logged = consoleOf.get(page) ?? [];
-  await expect
-    .poll(
-      () => logged.some((l) => l.includes("own inbox state loaded") && l.includes(`\`${alias}\``)),
-      { message: `${alias}'s inbox for shared addresses is published`, timeout: 120_000 },
-    )
-    .toBe(true);
-  expect(
-    logged.filter((l) => l.includes("publishing identity") && l.includes("failed")),
-    "setting up the identity hit no error",
-  ).toEqual([]);
-  // Before anyone opens it: a new user may share the address and leave.
-  await expect
-    .poll(inboxesReady, { message: `${alias}'s v2 inbox is made`, timeout: 120_000 })
-    .toBeGreaterThan(readyBefore);
-}
-
-/** Back to the list of identities. */
-async function toIdentities(page: Page) {
-  const a = app(page);
-  if (await a.locator(tid(TID.fmApp)).isVisible().catch(() => false)) {
-    const burger = a.locator(tid(TID.fmHamburger));
-    if (await burger.isVisible().catch(() => false)) await burger.click();
-    await a.locator(tid(TID.fmLogout)).click();
-  }
-}
-
-/** The whole text "Share address" copies for `alias`. */
-async function shareOf(page: Page, alias: string): Promise<string> {
-  await toIdentities(page);
-  const a = app(page);
-  await a.locator(`${tid(TID.fmIdRow)}[data-alias="${alias}"] ${tid(TID.fmIdShare)}`).click();
-  const modal = a.locator(tid(TID.fmShareModal));
-  const text = (await modal.getAttribute("data-share-text")) ?? "";
-  await modal.locator(".modal-x").click();
-  await expect(modal).toHaveCount(0);
-  return text;
-}
-
-/** The v0.2.x address of `alias`, which the page logs when it loads that inbox. */
-function oldAddressOf(page: Page, alias: string): string {
-  const line = (consoleOf.get(page) ?? []).find(
-    (l) => l.includes("own inbox state loaded") && l.includes(`\`${alias}\``),
-  );
-  return line?.match(/key=([1-9A-HJ-NP-Za-km-z]{43,44}),/)?.[1] ?? "";
-}
-
-/**
- * Import a contact with the form on the identity list. Returns the name the
- * form suggested and the six words it showed.
- */
-async function importContact(page: Page, text: string, name?: string) {
-  await toIdentities(page);
-  const a = app(page);
-  await a.locator(tid(TID.fmContactImport)).click();
-  const form = a.locator(tid(TID.fmImportContactModal));
-  await form.locator("textarea").fill(text);
-  const words = form.locator(`${tid(TID.fmImportFp)} .verify-word .w`);
-  await expect(words, "the inbox at the address was read").toHaveCount(6, { timeout: 120_000 });
-  const shown = (await words.allTextContents()).join("-");
-  const alias = form.locator("#import-alias-input");
-  const suggested = await alias.inputValue();
-  if (name) await alias.fill(name);
-  await form.locator(tid(TID.fmImportSubmit)).click();
-  await expect(form).toHaveCount(0);
-  await expect(
-    a.locator(`[data-testid="contact-row"][data-alias="${name ?? suggested}"]`),
-  ).toBeVisible({ timeout: 30_000 });
-  return { suggested, words: shown };
-}
-
-async function openIdentity(page: Page, alias: string) {
-  const a = app(page);
-  await toIdentities(page);
-  await a.locator(`${tid(TID.fmIdRow)}[data-alias="${alias}"] ${tid(TID.fmIdOpen)}`).first().click();
-  await a.locator(tid(TID.fmApp)).waitFor({ timeout: 30_000 });
-}
-
-async function settings(page: Page) {
-  const a = app(page);
-  if (!(await a.locator(tid(TID.fmV2AddInput)).isVisible().catch(() => false))) {
-    await a.locator(tid(TID.fmSettingsBtn)).click();
-    await a.locator(`${tid(TID.fmSettingsNavItem)}[data-screen="address"]`).click();
-  }
-  await expect(a.locator(tid(TID.fmV2InboxState))).toHaveAttribute("data-ready", "true", {
-    timeout: 120_000,
-  });
-}
-
-async function closeSettings(page: Page) {
-  await app(page).locator(tid(TID.fmSettingsBack)).click();
-}
-
-async function addressOf(page: Page): Promise<string> {
-  await settings(page);
-  const shown = (await app(page).locator(tid(TID.fmV2Address)).innerText()).trim();
-  await closeSettings(page);
-  return shown.slice(shown.lastIndexOf("@") + 1);
-}
-
-async function addContact(page: Page, input: string, name: string): Promise<Locator> {
-  await settings(page);
-  const a = app(page);
-  await a.locator(tid(TID.fmV2AddInput)).fill(input);
-  await a.locator(tid(TID.fmV2AddName)).fill(name);
-  await a.locator(tid(TID.fmV2AddSubmit)).click();
-  const result = a.locator(tid(TID.fmV2AddResult));
-  await expect(result).toBeVisible({ timeout: 120_000 });
-  return result;
-}
-
-async function compose(page: Page, to: string, subject: string) {
-  const a = app(page);
-  const burger = a.locator(tid(TID.fmHamburger));
-  if (await burger.isVisible().catch(() => false)) await burger.click();
-  await a.locator(tid(TID.fmComposeBtn)).click();
-  const sheet = a.locator(tid(TID.fmComposeSheet));
-  await sheet.waitFor({ timeout: 10_000 });
-  await sheet.locator('input[placeholder="alias or address"]').fill(to);
-  await sheet.locator('input[placeholder="subject"]').fill(subject);
-  await sheet.locator("textarea.sheet-textarea").fill(`body of ${subject}`);
-  return sheet;
-}
-
-async function clickSend(page: Page): Promise<Locator> {
-  const outcome = app(page).locator(tid(TID.fmV2Outcome));
-  // The outcome shows only for its sender, so another identity has none yet.
-  const seq = async () =>
-    Number((await outcome.getAttribute("data-seq", { timeout: 1_000 }).catch(() => null)) ?? "0");
-  const before = await seq();
-  await app(page).locator(tid(TID.fmSend)).click();
-  await expect.poll(seq, { timeout: 240_000 }).toBeGreaterThan(before);
-  return outcome;
-}
-
-async function send(page: Page, to: string, subject: string): Promise<Locator> {
-  await compose(page, to, subject);
-  return clickSend(page);
-}
 
 /**
  * `subject` waits in the new-contacts queue; accept its sender. A sender who
@@ -318,6 +142,10 @@ function drainedBy(runs: string[]): string | null {
   return null;
 }
 
+// No retry, so no trace: keep what the pages showed and logged on a failure.
+test.beforeEach(({ browser, context }) => recordEvidence(browser, context));
+test.afterEach(({ browser }, testInfo) => attachEvidence(browser, testInfo));
+
 test("inbox v2 between two nodes", async ({ browser }) => {
   test.skip(!CONTRACT_ID, "needs `cargo make test-e2e-inbox-v2`");
   test.setTimeout(60 * 60_000);
@@ -356,6 +184,19 @@ test("inbox v2 between two nodes", async ({ browser }) => {
     expect((await importContact(peer, `${fayOld}\nverify: ${fayWords}`, "fay")).words).toBe(
       fayWords,
     );
+    // Kept on the node, not just in the page: Bob writes to both after this.
+    await expect(app(peer).locator("html"), "no save is in flight").toHaveAttribute(
+      "data-pending-saves",
+      "0",
+      { timeout: 30_000 },
+    );
+    await peer.reload();
+    for (const name of [n.erin, "fay"]) {
+      await expect(
+        app(peer).locator(`[data-testid="contact-row"][data-alias="${name}"]`),
+        `${name} is still a contact after a reload`,
+      ).toBeVisible({ timeout: 60_000 });
+    }
     const bobShare = await shareOf(peer, n.bob);
     await openIdentity(peer, n.bob);
     const bob = await addressOf(peer);

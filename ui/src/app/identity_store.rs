@@ -749,7 +749,16 @@ pub(crate) async fn confirm_identity(
     // the prompt waits for it. It does not wait for the token record, which
     // only a send the v0.2.x way needs (`v2::V1_SEND`, test builds only): one
     // made straight after confirming can fail and has to be sent again.
+    load_then_wait_ready(addr).await
+}
+
+/// The end of [`confirm_identity`]. The load can fail to list the identities
+/// and then starts nothing, so the inbox is started here too (once per page,
+/// so not twice): what [`crate::v2::owner::wait_ready`] says when it gives up,
+/// that Mail keeps trying, must be true.
+async fn load_then_wait_ready(addr: Addr) -> Result<(), String> {
     load_identities().await;
+    crate::v2::owner::start(addr);
     crate::v2::owner::wait_ready(&addr).await
 }
 
@@ -1304,6 +1313,39 @@ mod tests {
                 publish_or_recover(identity, true)
                     .now_or_never()
                     .expect("offline, publishing waits for nothing");
+                ADDR.set(Some(info.addr));
+            });
+            rsx! {}
+        }
+        VirtualDom::new(page).rebuild_in_place();
+        let addr = ADDR.get().expect("the page ran");
+        assert!(crate::v2::owner::started(&addr));
+    }
+
+    /// Confirming an identity says "Mail keeps trying" when its inbox is not
+    /// ready in time, so its inbox is started even if the load after
+    /// confirming could not list the identities.
+    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
+    #[test]
+    fn confirming_starts_the_inbox_even_if_the_identities_cannot_be_listed() {
+        use dioxus::prelude::*;
+        use futures::FutureExt;
+        thread_local!(static ADDR: Cell<Option<Addr>> = const { Cell::new(None) });
+        fn page() -> Element {
+            use_hook(|| {
+                let (info, _) = futures::executor::block_on(ops::create_identity(
+                    "confirm-list-fails".into(),
+                    String::new(),
+                ))
+                .unwrap();
+                crate::mail_delegate::local::miss_next_reads("d/ix/id", 100_000);
+                assert!(futures::executor::block_on(ops::list_identities()).is_err());
+                let late = load_then_wait_ready(info.addr)
+                    .now_or_never()
+                    .expect("offline, every wait ends at once")
+                    .unwrap_err();
+                crate::mail_delegate::local::miss_next_reads("d/ix/id", 0);
+                assert!(late.contains("Mail keeps trying"), "{late}");
                 ADDR.set(Some(info.addr));
             });
             rsx! {}

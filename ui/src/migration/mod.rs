@@ -59,6 +59,7 @@ use freenet_migrate::{
     migrate_delegate_secrets_journaled,
 };
 
+pub(crate) mod copies;
 pub(crate) mod ledger;
 pub(crate) mod legacy_delegates;
 #[cfg(feature = "use-node")]

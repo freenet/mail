@@ -170,10 +170,30 @@ else
     fail "test-e2e-background does not check that its probe build is recognised"
 fi
 if [ "$(grep -r -l 'FREENET_E2E_PROBE_ISO=1' "$ROOT/Makefile.toml" "$ROOT/.github" "$ROOT/scripts/release.sh" 2>/dev/null | wc -l)" -eq 1 ] \
-    && task test-e2e-background | grep -q '^FREENET_E2E_PROBE_ISO=1 FREENET_UI_FEATURES=e2e-probe,v1-transition exec cargo make test-e2e-background-run$'; then
+    && task test-e2e-background | grep -q '^FREENET_E2E_PROBE_ISO=1 FREENET_UI_FEATURES=e2e-probe,v1-transition,built-delegate exec cargo make test-e2e-background-run$'; then
     pass "only the background proof's build allows the probe"
 else
     fail "something besides the background proof's build allows the probe"
+fi
+# A build with a delegate of its own must be refused like the probe's, so its
+# feature brings the probe and the probe's marker.
+if grep -q '^built-delegate = \["e2e-probe"\]$' "$ROOT/ui/Cargo.toml"; then
+    pass "a build with its own delegate is refused as a probe build"
+else
+    fail "a build with its own delegate is not refused as a probe build"
+fi
+if task test-e2e-background-run | grep -q '^if ! grep .* -- "$built_hash" '; then
+    pass "test-e2e-background checks that the page embeds the delegate it built"
+else
+    fail "test-e2e-background does not check that the page embeds the delegate it built"
+fi
+# Real nodes, in the build that sends as a release does: the only place these
+# run once a release's delegate is embedded.
+if task test-e2e-inbox-v2-run | grep -q 'npx playwright test inbox-v2-live.spec.ts live-state.spec.ts ' \
+    && grep -q '^        run: cargo make test-e2e-inbox-v2$' "$ROOT/.github/workflows/e2e-real-node.yml"; then
+    pass "the real-node tests that need no v0.2.x sending run with a release's delegate too"
+else
+    fail "the real-node tests that need no v0.2.x sending do not run with a release's delegate"
 fi
 if task test-e2e-inbox-v2-run | grep -q '^ *\*"test Ghost Key master"\*) ;;$'; then
     pass "test-e2e-inbox-v2 checks that its test-master build is recognised"

@@ -523,10 +523,11 @@ fn map_alias(
     for (id, sent) in &state.sent {
         m.message(ItemKind::Sent, "sent", id, text_id(id), json(sent)?)?;
     }
-    // A kept or archived entry is keyed by its position in an inbox it has
-    // left, so its content is the only stable name it has. The whole record
-    // is hashed: two different messages never share an id, and archiving is
-    // the only copy of the message there is.
+    // A kept or archived entry is keyed by its position in the inbox when it
+    // was saved, so its content is the only stable name it has. The whole
+    // record is hashed: two different messages never share an id, and an
+    // archived one can be the only copy there is. A message still in the inbox
+    // has another id: `copies.rs` joins the two.
     for (id, kept) in &state.kept {
         let body = json(kept)?;
         m.message(ItemKind::Kept, "kept", id, id16(&[&body]), body)?;

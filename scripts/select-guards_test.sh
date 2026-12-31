@@ -150,6 +150,8 @@ EXEMPT = {
     ("modules/antiflood-tokens/contracts/token-allocation-record/tests/test.rs", 'env!("CARGO_MANIFEST_DIR")'): "#[ignore]d test of a fixture that is not in the repository",
     ("modules/antiflood-tokens/contracts/token-allocation-record/tests/test.rs", "fs::read(path)"): "#[ignore]d test of a fixture that is not in the repository",
     ("ui/build.rs", "fs::read_to_string(&container_id_path)"): "reads published-contract/, which runs every guard",
+    ("ui/src/mail_delegate/node.rs", 'include_bytes!(concat!(env!("FREENET_MAIL_BUILT_DELEGATE_DIR"),"/mail_delegate"))'): "built from delegates/mail-delegate/ by test-e2e-background, only under the built-delegate feature",
+    ("ui/src/mail_delegate/node.rs", 'include_str!(concat!(env!("FREENET_MAIL_BUILT_DELEGATE_DIR"),"/mail_delegate_code_hash"))'): "built from delegates/mail-delegate/ by test-e2e-background, only under the built-delegate feature",
     ("ui/build.rs", "fs::metadata(path)"): "existence check of the artifacts the includes name (published-contract/)",
 }
 used = set()

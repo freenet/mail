@@ -94,6 +94,27 @@ fn assert_scrubbed(delegate: &Delegate, node: &Node, sent: usize) {
     assert_eq!(deletes(node).len(), sent);
 }
 
+/// Copies that moved to their messages do not read as mail that never arrived.
+#[test]
+fn scenario_the_old_data_is_cleared_after_the_copies_moved() {
+    use super::super::copies::{Received, join};
+    let delegate = Delegate::new();
+    let node = usual_node();
+    let outcome = ready(&delegate, &node);
+    let mut inbox = Vec::new();
+    for item in delegate.list(ItemKind::Kept, Some(alice())) {
+        inbox.push(Received {
+            id: [0xa; 16],
+            kept: serde_json::from_slice(&item.body).unwrap(),
+            thread: Some((None, None)),
+        });
+    }
+    let joined = block_on(join(&mut delegate.clone(), alice(), inbox)).unwrap();
+    assert_eq!(joined.moved, 1);
+    assert_eq!(scrub_all(&delegate, &node, &outcome), Vec::new());
+    assert_eq!(delegate.ledger().scrubbed.get(&206), Some(&true));
+}
+
 fn row_text(node: &Node, entry: &freenet_migrate::DelegateLineageEntry) -> String {
     match node.replies.borrow().get(&entry.delegate_key) {
         Some(LegacyReply::Answer(bytes)) => String::from_utf8(bytes.clone()).unwrap(),

@@ -331,7 +331,7 @@ fn marker_item(predecessor: &DelegateKey) -> ItemRef {
     unowned(ItemKind::MigrationMarker, predecessor.bytes().to_vec())
 }
 
-fn is_conflict(e: &CallError) -> bool {
+pub(crate) fn is_conflict(e: &CallError) -> bool {
     matches!(e.code(), Some(FailureCode::Conflict { .. }))
 }
 

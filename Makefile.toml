@@ -1157,7 +1157,7 @@ cd "$ROOT/ui/tests" && \
 '''
 
 [tasks.test-e2e-inbox-v2]
-description = "Real-node inbox v2 between two nodes: delivery by pass, invite and the new-contacts queue (accepted), RequireGhost with a test Ghost Key master and refused without a proof, revocation, and a drain with every tab closed, which the inbox's notification must do within 2 minutes (when it does not, the run waits up to 18.3 more minutes for the rescan wake-up, to show whether that fallback works, and then fails)"
+description = "Real-node inbox v2 between two nodes: delivery by pass, invite and the new-contacts queue (accepted), RequireGhost with a test Ghost Key master and refused without a proof, revocation, and a drain with every tab closed, which the inbox's notification must do within 2 minutes (when it does not, the run waits up to 18.3 more minutes for the rescan wake-up, to show whether that fallback works, and then fails). Then what a node keeps across reloads and tabs (live-state.spec.ts)"
 script_runner = "bash"
 # The build names the test Ghost Key master (`test-ghost-master`), so its
 # inboxes accept the fixture's keys; build-ui reads FREENET_UI_FEATURES.
@@ -1217,8 +1217,9 @@ cd "$ROOT/ui/tests" && \
     FREENET_EMAIL_BASE_URL="$BASE_URL" \
     FREENET_ISO_GW_PORT="$GW_PORT" \
     FREENET_ISO_PEER_PORT="$FREENET_ISO_PEER_PORT" \
+    FREENET_ISO_GW_LOG_DIR="$ISO_ROOT/gw/logs" \
     FREENET_ISO_PEER_LOG_DIR="$ISO_ROOT/peer/logs" \
-    npx playwright test inbox-v2-live.spec.ts --project=chromium ${extra_args[@]+"${extra_args[@]}"}
+    npx playwright test inbox-v2-live.spec.ts live-state.spec.ts --workers=1 --project=chromium ${extra_args[@]+"${extra_args[@]}"}
 '''
 
 [tasks.test-e2e-background]
@@ -1226,10 +1227,21 @@ description = "Real-node proof of the delegate's background jobs: wake-up, impor
 script_runner = "bash"
 # The build carries the test instrumentation (`e2e-probe`) and sends the v0.2.x
 # way (`v1-transition`), since the proof counts imports from v1 inboxes;
-# build-ui reads this.
+# build-ui reads this. A release's delegate refuses that way, so the page embeds
+# (`built-delegate`) one built here from this source, which allows it. Then the
+# proof runs whether or not a release has frozen the delegate.
 script = '''
 set -euo pipefail
-FREENET_E2E_PROBE_ISO=1 FREENET_UI_FEATURES=e2e-probe,v1-transition exec cargo make test-e2e-background-run
+ROOT="${CARGO_MAKE_WORKING_DIRECTORY}"
+export FREENET_MAIL_BUILT_DELEGATE_DIR="$ROOT/target/built-delegate"
+mkdir -p "$FREENET_MAIL_BUILT_DELEGATE_DIR"
+"$ROOT/scripts/build-wasm.sh" "$ROOT/delegates/mail-delegate" delegate freenet-main-delegate,v1-transition \
+    "$FREENET_MAIL_BUILT_DELEGATE_DIR/mail_delegate" | tee "$FREENET_MAIL_BUILT_DELEGATE_DIR/build.log"
+sed -n 's/^code hash: *//p' "$FREENET_MAIL_BUILT_DELEGATE_DIR/build.log" \
+    > "$FREENET_MAIL_BUILT_DELEGATE_DIR/mail_delegate_code_hash"
+[ -s "$FREENET_MAIL_BUILT_DELEGATE_DIR/mail_delegate_code_hash" ] \
+    || { echo "error: the delegate build printed no code hash" >&2; exit 1; }
+FREENET_E2E_PROBE_ISO=1 FREENET_UI_FEATURES=e2e-probe,v1-transition,built-delegate exec cargo make test-e2e-background-run
 '''
 
 [tasks.test-e2e-background-run]
@@ -1274,6 +1286,12 @@ case "$refused" in
         exit 1
         ;;
 esac
+# And the page embeds the delegate built for this run, not a release's.
+built_hash="$(tr -d '[:space:]' < "$FREENET_MAIL_BUILT_DELEGATE_DIR/mail_delegate_code_hash")"
+if ! grep -r -a -q -F --include='*.wasm' -- "$built_hash" "$ROOT/target/dx/app/release/web/public"; then
+    echo "error: the published page does not embed the delegate built for this run ($built_hash)" >&2
+    exit 1
+fi
 
 CONTRACT_ID="$(cat "$ROOT/target/webapp/contract-id.txt")"
 BASE_URL="http://127.0.0.1:$GW_PORT/v1/contract/web/$CONTRACT_ID/"

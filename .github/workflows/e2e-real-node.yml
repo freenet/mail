@@ -1,16 +1,17 @@
 name: E2E (real node)
 
 # Heavy: brings up a real isolated 2-node Freenet network, publishes the
-# webapp, and drives the UI with Playwright (through the AFT permission flow
-# until a release delegate is embedded, see the run step). Runs on tags, every
-# PR, nightly and manual dispatch. See AGENTS.md §"Automated real-node harness".
+# webapp, and drives the UI with Playwright: sending as a release does, and,
+# until a release delegate is embedded, the v0.2.x way too (see the run steps).
+# Runs on tags, every PR, nightly and manual dispatch.
+# See AGENTS.md §"Automated real-node harness".
 
 on:
   push:
     tags:
       - 'v*'
-  # #204(D): run on every PR. Cost is ~$0.004/run on ubicloud-standard-8,
-  # 3-4 min wall-clock, and this is the only suite that exercises real
+  # #204(D): run on every PR. Cost is a few cents a run on
+  # ubicloud-standard-8, and these are the only suites that exercise real
   # WebSocket / real AFT / real cross-peer UPDATE. The offline Playwright
   # suite catches UI regressions but cannot catch wire-level bugs like
   # #198 (UpdateNotification on contact's primed inbox) or
@@ -41,7 +42,9 @@ jobs:
     # browser. The free tier's 2 cores struggle with the parallel build
     # and frequently push the run past the timeout.
     runs-on: ubicloud-standard-8
-    timeout-minutes: 45
+    # Three suites, each with its own build. The inbox v2 one can wait 18 more
+    # minutes for a wake-up before it fails.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
         with:
@@ -161,16 +164,23 @@ jobs:
           # a refused connection, not a successful version response.
           getent hosts api.github.com
 
-      - name: Run real-node E2E
+      - name: Run real-node E2E, the v0.2.x way
         # test-e2e-real-node sends the v0.2.x way, which only the candidate
-        # delegate allows. Once a release freezes the delegate and the UI
-        # embeds that, run what release.sh runs.
+        # delegate allows. Once the UI embeds a release's frozen delegate, this
+        # does nothing, and the steps below run what release.sh runs.
         run: |
           if grep -q 'published-contract/candidate/mail_delegate"' ui/src/mail_delegate/node.rs; then
             cargo make test-e2e-real-node
           else
-            cargo make test-e2e-inbox-v2
+            echo "skipped: the UI embeds a release's delegate, which refuses the v0.2.x way"
           fi
+        env:
+          # Don't tear down on failure: uploads below capture state.
+          FREENET_E2E_KEEP: '1'
+
+      - name: Run real-node E2E, sending as a release does
+        # Before the freeze too, so it is known to work when only this is left.
+        run: cargo make test-e2e-inbox-v2
         env:
           # Don't tear down on failure — uploads below capture state.
           FREENET_E2E_KEEP: '1'

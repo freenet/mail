@@ -37,7 +37,8 @@ When you add a test:
 ```
 
 Suites: `offline` (`ui/tests/email-app.spec.ts`), `iso`
-(`ui/tests/live-node.spec.ts`), `liveness`
+(`ui/tests/live-node.spec.ts`), `iso state`
+(`ui/tests/live-state.spec.ts`, no v0.2.x sending), `liveness`
 (`ui/tests/production-liveness.spec.ts`), `rust` (`cargo test`).
 
 When you remove a test, flip the row back to `manual` (with recipe) or
@@ -49,11 +50,13 @@ delete the row if the behavior is gone.
 |---|---|
 | offline | `cargo make test-ui-playwright` |
 | iso (cross-node gated) | `FREENET_LIVE_E2E_SEND=1 cargo make test-e2e-real-node` |
+| iso state | `cargo make test-e2e-inbox-v2` |
 | liveness | `scripts/smoke-test-production.sh <url>` |
 | rust | `cargo test --workspace` |
 
 Iso harness is heavy (~5–10 min, full freenet net + dx build + headed
-browser). Don't run on every change — gate to tags / nightly.
+browser). CI runs it on every PR, on tags and nightly (`e2e-real-node.yml`);
+locally, run it when you touch what it covers.
 
 ## WIP settings gating
 
