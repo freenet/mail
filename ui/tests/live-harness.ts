@@ -64,6 +64,12 @@ export async function open(ctx: BrowserContext, url: string): Promise<Page> {
   return page;
 }
 
+/**
+ * The hub's buttons and rows show once the mail delegate has answered. After a
+ * load on a busy machine that takes longer than a click waits by default.
+ */
+export const HUB_LOAD_MS = 60_000;
+
 export async function createIdentity(page: Page, alias: string) {
   const a = app(page);
   const inboxesReady = () =>
@@ -75,10 +81,7 @@ export async function createIdentity(page: Page, alias: string) {
       (l) => l.includes("own inbox state loaded") && l.includes(`\`${alias}\``),
     ).length;
   const loadedBefore = inboxesLoaded();
-  // Shown once the mail delegate has answered, which on a busy machine takes
-  // a new node longer than a click waits.
-  await expect(a.locator(tid(TID.fmIdCreate))).toBeVisible({ timeout: 60_000 });
-  await a.locator(tid(TID.fmIdCreate)).click();
+  await a.locator(tid(TID.fmIdCreate)).click({ timeout: HUB_LOAD_MS });
   await a.locator('[data-testid="fm-create-alias-input"]').fill(alias);
   await a.locator('[data-testid="fm-create-submit"]').click();
   await a.locator('[data-testid="fm-create-confirm"]').click();
@@ -161,7 +164,10 @@ export async function importContact(page: Page, text: string, name?: string, ver
 export async function openIdentity(page: Page, alias: string) {
   const a = app(page);
   await toIdentities(page);
-  await a.locator(`${tid(TID.fmIdRow)}[data-alias="${alias}"] ${tid(TID.fmIdOpen)}`).first().click();
+  await a
+    .locator(`${tid(TID.fmIdRow)}[data-alias="${alias}"] ${tid(TID.fmIdOpen)}`)
+    .first()
+    .click({ timeout: HUB_LOAD_MS });
   await a.locator(tid(TID.fmApp)).waitFor({ timeout: 30_000 });
 }
 

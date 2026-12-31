@@ -12,6 +12,7 @@ import {
   clickSend,
   CONTRACT_ID,
   createIdentity,
+  HUB_LOAD_MS,
   GW,
   importContact,
   listed,
@@ -110,7 +111,7 @@ test.describe("Live node state", () => {
       // Pre-login first-run shows two action-cards. Click the create one,
       // which lands on the alias-input form; the legacy "John Smith"
       // placeholder is replaced with `e.g. mira`.
-      await app.locator('[data-testid="fm-id-create"]').click();
+      await app.locator('[data-testid="fm-id-create"]').click({ timeout: HUB_LOAD_MS });
       await app
         .locator('[data-testid="fm-create-alias-input"]')
         .fill(alias);
@@ -712,7 +713,7 @@ test.describe("Live node state", () => {
       const page = await open(ctx, BASE_URL);
       const lines: string[] = [];
       page.on("console", (msg) => lines.push(msg.text()));
-      await app(page).locator('[data-testid="fm-id-create"]').click();
+      await app(page).locator('[data-testid="fm-id-create"]').click({ timeout: HUB_LOAD_MS });
       await app(page).locator('[data-testid="fm-create-alias-input"]').fill(alias);
       await app(page).locator('[data-testid="fm-create-submit"]').click();
       // The reveal step: the delegate holds the identity now.
