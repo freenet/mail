@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { APP_NAME } from "./app-name";
@@ -771,6 +772,50 @@ test.describe("Live node state", () => {
       // failed after the first poll passed still shows up here.
       const failed = lines.filter((t) => t.includes("re-PUT failed") && t.includes(alias));
       expect(failed, `no self-heal PUT failed: ${failed.join(" | ")}`).toEqual([]);
+    } finally {
+      await ctx.close().catch(() => {});
+      stopPump();
+    }
+  });
+
+  test("a restored identity that has no inbox anywhere gets one", async ({ browser }) => {
+    // Restoring publishes nothing itself: the old inbox may hold mail, so the
+    // app looks for it first (`live-node.spec.ts` proves that this mail arrives).
+    // Only the node's NotFound leads to an empty inbox, through the self-heal.
+    const stopPump = pump(PEER);
+    const ctx = await browser.newContext();
+    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
+    const alias = `none${run}`;
+    // New keys each time: a repeat must not find the last run's inbox.
+    const backup = JSON.parse(
+      fs.readFileSync(
+        path.join(__dirname, "../src/app/testdata/identity-backup-v2.json"),
+        "utf8",
+      ),
+    );
+    for (const seed of ["ml_dsa_seed", "ml_kem_seed"]) {
+      backup.keys[seed] = [...randomBytes(backup.keys[seed].length)];
+    }
+    try {
+      const page = await open(ctx, PEER_URL);
+      const lines: string[] = [];
+      page.on("console", (m) => lines.push(m.text()));
+      await app(page).locator('[data-testid="fm-id-restore"]').click({ timeout: 90_000 });
+      await app(page)
+        .locator('[data-testid="fm-restore-file"]')
+        .setInputFiles({
+          name: "backup.json",
+          mimeType: "application/json",
+          buffer: Buffer.from(JSON.stringify(backup)),
+        });
+      await app(page).locator('[data-testid="fm-restore-alias"]').fill(alias);
+      await app(page).locator('[data-testid="fm-restore-submit"]').click();
+      await expect
+        .poll(() => lines.some((l) => l.includes("own inbox re-published") && l.includes(alias)), {
+          message: "the node stored an inbox for the identity that had none",
+          timeout: 180_000,
+        })
+        .toBe(true);
     } finally {
       await ctx.close().catch(() => {});
       stopPump();

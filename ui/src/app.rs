@@ -53,10 +53,16 @@ pub(crate) enum NodeAction {
     IdentitiesLoaded {
         identities: Vec<identity_store::LoadedIdentity>,
     },
-    /// Surface an identity the mail delegate just created or restored. Its
-    /// keys are already in the delegate; the contracts are published by the
-    /// `CreateContract` / `CreateDelegate` actions sent with it
-    /// (`identity_store::publish`).
+    /// An identity just restored on this node: list it and look for its inbox
+    /// on the network. Nothing is published unless the node answers that there
+    /// is none (`identity_store::restore`).
+    IdentityRestored {
+        loaded: Box<identity_store::LoadedIdentity>,
+    },
+    /// Surface an identity the mail delegate just created (offline, also a
+    /// restored one). Its keys are already in the delegate; the contracts are
+    /// published by the `CreateContract` / `CreateDelegate` actions sent with
+    /// it (`identity_store::publish`).
     CreateIdentity {
         identity: Box<Identity>,
         /// Whether a backup of this identity's keys is known to exist (the

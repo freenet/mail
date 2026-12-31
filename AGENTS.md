@@ -390,8 +390,9 @@ a build with `v1-transition`.
   wake-up, so it shows whether that fallback works, and then fails. The same
   run then does `live-state.spec.ts`: creating an identity and its backup, what a
   node keeps across reloads and tabs (drafts, settings, a rename, an identity
-  left at the recovery-key step; sent, read, archived and deleted mail), and that
-  an identity made under a deleted one's name shows none of its mail.
+  left at the recovery-key step; sent, read, archived and deleted mail), that an
+  identity made under a deleted one's name shows none of its mail, and a restored
+  identity that has no inbox.
 
 The `legacy_*.toml` registries are validated by `ui/build.rs`
 (`freenet-migrate-build`; an empty registry fails the build) and pinned by
@@ -829,14 +830,23 @@ and nothing is written back (writing defaults would wipe a pending
 marker).
 
 While a migration is under way the current key is not found, and the #288
-self-heal PUTs an empty inbox there. `initial_inbox_state` dates it just after
-the epoch (`inbox::initial_state_time`), so its settings lose to the migrated
-ones in whichever order the two arrive. Never sign an initial state with the
-current time. The date does not help the messages: the contract checks incoming
-messages against the settings it already holds, so an empty inbox stored first
-makes it refuse a migrated state with a message only the owner's settings allow
-(a verified sender without a token, or a tier below the default). The migration
-marker then stays set.
+self-heal PUTs an empty inbox there. `identity_store::placeholder_inbox_state`
+dates it at the epoch, so its settings lose to the migrated ones in whichever
+order the two arrive, and also to those of a new identity's inbox, which
+`initial_inbox_state` dates just after the epoch (`inbox::initial_state_time`).
+Never sign either with the current time. The date does not help the messages:
+the contract checks incoming messages against the settings it already holds, so
+an empty inbox stored first can make it refuse the whole older one. The
+self-heal therefore publishes the lowest tier (`inbox::PLACEHOLDER_TIER`), which
+refuses no tier. A message from a verified sender without a token is still
+refused, and a migration's marker then stays set.
+
+**Restoring an identity** (`identity_store::restore`) publishes no inbox: it
+looks for the old one, which may hold mail, and only a NotFound leads to an
+empty one, through the same self-heal. No answer is never "none": the GET is
+repeated (`api::restored_inbox`), then the user is told to reload. NotFound does
+not prove "none" either (the node also sends it when its search timed out),
+which is why the self-heal's inbox must give way to an old one.
 
 **AFT contract migration (#251 improvement 3)**: same shape applied
 to the AFT token-allocation-record contract. `MigrationMarkers` carries
