@@ -14,14 +14,13 @@ use freenet_stdlib::{
 };
 use futures::channel::oneshot;
 
-/// The mail delegate's WASM. It is still a candidate: the v0.3.0 release
-/// freezes it under `published-contract/wasm/v2/`.
+/// The mail delegate's frozen WASM. Its bytes are the key users' data lives
+/// under.
 #[cfg(not(feature = "built-delegate"))]
-pub(crate) const CODE: &[u8] =
-    include_bytes!("../../../published-contract/candidate/mail_delegate");
+pub(crate) const CODE: &[u8] = include_bytes!("../../../published-contract/wasm/v2/mail_delegate");
 #[cfg(not(feature = "built-delegate"))]
 pub(crate) const CODE_HASH: &str =
-    include_str!("../../../published-contract/candidate/mail_delegate_code_hash");
+    include_str!("../../../published-contract/wasm/v2/mail_delegate_code_hash");
 
 /// The delegate `cargo make test-e2e-background` built for its own run.
 #[cfg(feature = "built-delegate")]

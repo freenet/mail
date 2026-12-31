@@ -19,7 +19,7 @@ on:
       - 'ui/src/local_state/**'
       - 'ui/src/v2/owner.rs'
       - 'ui/tests/background-proof.spec.ts'
-      - 'published-contract/candidate/**'
+      - 'published-contract/wasm/v2/**'
       - 'scripts/build-wasm.sh'
       - '.github/workflows/e2e-background.yml'
   schedule:

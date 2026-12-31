@@ -9,10 +9,12 @@ contract ids. So these files are not build outputs to refresh: they are the
 keys themselves. Builds never regenerate them, and nothing in the release
 flow writes to this directory.
 
-Rebuilding from source does not reproduce them. Each build embeds the
+Rebuilding the `wasm/v1/` files from source does not reproduce them. Each build embeds the
 absolute paths of the machine that ran it (panic locations name source files
 under `$CARGO_HOME` and the checkout), so the same commit built in two places
-gives two different keys (#348).
+gives two different keys (#348). The `wasm/v2/` files were built by
+`scripts/build-wasm.sh`, which removes those paths, so the source does reproduce
+them, and CI checks that it still does.
 
 ## Contents
 
@@ -24,7 +26,8 @@ gives two different keys (#348).
 | `container.wasm` | The container contract: the stable entry point that points at the current webapp |
 | `container.parameters` | The same production verifying key |
 | `container-id.txt` | The container contract id, `122f6AR7PyF8d8mhczuNQM4xrLtBf5t8g2iB7PEVT7KC` |
-| `wasm/v1/` | Contract and delegate WASM the UI embeds, with code hashes and delegate parameters |
+| `wasm/v1/` | The v0.2.x contract and delegate WASM, which the UI still embeds to migrate from, with code hashes and delegate parameters |
+| `wasm/v2/` | The mail delegate and inbox v2 contract that v0.3.0 ships, with code hashes |
 | `frozen.sha256` | A sha256 pin for every file above |
 
 `wasm/v1/` holds:
@@ -37,8 +40,20 @@ gives two different keys (#348).
 | `identity_management` | delegate | `identity_management_code_hash` | `identity-manager-params` |
 | `mail_local_state` | delegate | `mail_local_state_code_hash` | `mail-local-state-params` |
 
+`wasm/v2/` holds:
+
+| WASM | Kind | Code hash file | Source and features | Parameters |
+| ---- | ---- | -------------- | ------------------- | ---------- |
+| `mail_delegate` | delegate | `mail_delegate_code_hash` | `delegates/mail-delegate`, `freenet-main-delegate` | none, so its key is `blake3(code hash)` |
+| `inbox_v2` | contract | `inbox_v2_code_hash` | `contracts/inbox-v2`, `contract` | the inbox's address and the Ghost Key master |
+
+The mail delegate's `v1-transition` feature hands an identity's signing seed to
+the page. It is for tests only: `scripts/check-release-delegate.sh` and
+`scripts/check-release-scrub.sh` refuse a release that has it.
+
 The UI pulls these in with `include_bytes!` / `include_str!`
-(`ui/src/api.rs`, `inbox.rs`, `aft.rs`, `local_state.rs`), `ui/build.rs`
+(`ui/src/api.rs`, `inbox.rs`, `aft.rs`, `local_state.rs`, `mail_delegate/node.rs`,
+`v2/mod.rs`), `ui/build.rs`
 refuses to build if one is missing, and a test per artifact checks the
 embedded WASM against its embedded code hash.
 
@@ -67,10 +82,12 @@ from the frozen WASM and the committed test key's parameters into
 scripts/check-frozen-artifacts.sh        # byte pins, code hashes, derived ids
 scripts/check-frozen-immutable.sh <base> # nothing frozen changed since <base>
 scripts/check-container-byte-equal.sh    # container rebuild == container.wasm (linux/amd64)
-scripts/check-wasm-builds.sh             # sources still build reproducibly
+scripts/check-wasm-builds.sh             # v1 sources still build reproducibly
+scripts/check-delegate-frozen.sh         # mail_delegate == its source's build
+scripts/check-inbox-frozen.sh            # inbox_v2 == its source's build
 ```
 
-CI runs all four (`check-contract-wasm.yml`). The pre-commit hook
+CI runs them all (`check-contract-wasm.yml`). The pre-commit hook
 (`.githooks/pre-commit`) also refuses a commit that modifies, deletes,
 renames or retypes a pinned file or a file under `wasm/`, or changes an
 existing pin row.
@@ -84,17 +101,29 @@ place of it:
 1. Record the outgoing generation in the matching registry at the repo
    root: `legacy_inbox.toml`, `legacy_identity_delegate.toml` or
    `legacy_local_state_delegate.toml`. `ui/build.rs` validates every row and
-   refuses an empty registry; `ui/src/legacy_registry.rs` pins the rows.
+   refuses an empty registry; `ui/src/legacy_registry.rs` pins the rows. The
+   mail delegate and inbox v2 have had one generation and so have no registry
+   yet: the first change to either adds one.
 2. Build the new WASM reproducibly:
    ```bash
    scripts/build-wasm.sh <crate-dir> <contract|delegate> <features> \
-       published-contract/wasm/v2/<name>
+       published-contract/wasm/v3/<name>
    ```
    It remaps build-machine paths to fixed prefixes and refuses an artifact
    that still contains one (`scripts/check-wasm-paths.sh`), so any machine
    reproduces the bytes.
-3. Commit the new `wasm/v2/` files with their code hashes, add their rows to
-   `frozen.sha256`, and point the UI's includes at `v2`.
+   Build on linux/amd64 with the toolchain `rust-toolchain.toml` selects, as
+   CI does. If CI's build of the mail delegate or inbox v2 still differs from
+   yours, commit CI's: the failed `check-drift` run uploads it as
+   `mail-delegate-rebuilt-<sha>` or `inbox-v2-rebuilt-<sha>`.
+3. Commit the new `wasm/v3/` files with their code hashes, add their rows to
+   `frozen.sha256` and `scripts/check-frozen-artifacts.sh`, and point at `v3`
+   the UI's includes, the delegate's (`inbox_jobs.rs`) and the scripts that
+   name the `v2` file.
+   Files here can never change once merged. While the source is still changing,
+   keep the build in `published-contract/candidate/` instead, which
+   `scripts/check-release-delegate.sh` refuses to release, and move it when the
+   release is ready.
 4. Ship the migration that moves users' data from the old key to the new one
    in the same release.
 

@@ -78,10 +78,9 @@ pub const RENEW_COST_MS: u64 = 120;
 /// A page's own rotation over its origin's inboxes, in its namespace.
 const PAGE_CURSOR: &str = "bg/cursor-v2";
 
-/// The inbox v2 contract's code hash. Until a release freezes it, the
-/// candidate's: a test network runs the candidate.
+/// The code hash of the frozen inbox v2 contract.
 pub fn code_hash() -> &'static str {
-    include_str!("../../../published-contract/candidate/inbox_v2_code_hash").trim()
+    include_str!("../../../published-contract/wasm/v2/inbox_v2_code_hash").trim()
 }
 
 /// The instance id of `addr`'s v2 inbox under `ghost_master`.

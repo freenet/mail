@@ -34,7 +34,7 @@ select_for schedule README.md
 # Only the harness changed (and only a workflow, a lockfile, a toolchain pin, cargo config).
 for p in scripts/check-guards-fail.sh .github/workflows/check-contract-wasm.yml Cargo.lock Cargo.toml \
     rust-toolchain.toml Makefile.toml contracts/.cargo/config.toml .release-freeze \
-    published-contract/candidate/mail_delegate published-contract/README.md; do
+    published-contract/wasm/v2/mail_delegate published-contract/README.md; do
     select_for pull_request "$p"
     [ "$(count)" -eq "$total" ] && ok "harness change $p runs every guard" || bad "harness change $p runs every guard"
 done

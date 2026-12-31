@@ -48,34 +48,49 @@ fn main() {
         .unwrap_or_default();
     println!("cargo:rustc-env=FREENET_EMAIL_FACADE_ID={container_id}");
 
-    let frozen = "published-contract/wasm/v1";
     let required: &[(&str, &str)] = &[
-        ("freenet_email_inbox", "inbox contract WASM"),
-        ("inbox_code_hash", "inbox contract code hash"),
+        ("v1/freenet_email_inbox", "inbox contract WASM"),
+        ("v1/inbox_code_hash", "inbox contract code hash"),
         (
-            "freenet_token_allocation_record",
+            "v1/freenet_token_allocation_record",
             "token-allocation-record contract WASM",
         ),
         (
-            "token_allocation_record_code_hash",
+            "v1/token_allocation_record_code_hash",
             "token-allocation-record code hash",
         ),
-        ("freenet_token_generator", "token-generator delegate WASM"),
-        ("token_generator_code_hash", "token-generator code hash"),
-        ("identity_management", "identity-management delegate WASM"),
         (
-            "identity_management_code_hash",
+            "v1/freenet_token_generator",
+            "token-generator delegate WASM",
+        ),
+        ("v1/token_generator_code_hash", "token-generator code hash"),
+        (
+            "v1/identity_management",
+            "identity-management delegate WASM",
+        ),
+        (
+            "v1/identity_management_code_hash",
             "identity-management code hash",
         ),
-        ("identity-manager-params", "identity-management parameters"),
-        ("mail_local_state", "mail-local-state delegate WASM"),
-        ("mail_local_state_code_hash", "mail-local-state code hash"),
-        ("mail-local-state-params", "mail-local-state parameters"),
+        (
+            "v1/identity-manager-params",
+            "identity-management parameters",
+        ),
+        ("v1/mail_local_state", "mail-local-state delegate WASM"),
+        (
+            "v1/mail_local_state_code_hash",
+            "mail-local-state code hash",
+        ),
+        ("v1/mail-local-state-params", "mail-local-state parameters"),
+        ("v2/mail_delegate", "mail delegate WASM"),
+        ("v2/mail_delegate_code_hash", "mail delegate code hash"),
+        ("v2/inbox_v2", "inbox v2 contract WASM"),
+        ("v2/inbox_v2_code_hash", "inbox v2 contract code hash"),
     ];
 
     let mut missing: Vec<(String, &str)> = Vec::new();
     for (name, desc) in required {
-        let rel = format!("{frozen}/{name}");
+        let rel = format!("published-contract/wasm/{name}");
         let full = root.join(&rel);
         println!("cargo:rerun-if-changed={}", full.display());
         if !is_present(&full) {

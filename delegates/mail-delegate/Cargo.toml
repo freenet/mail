@@ -53,8 +53,8 @@ ghostkey-common = "=0.4.0"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-# No default features: the candidate is built with v1-transition explicitly,
-# a release build without it (scripts/check-release-delegate.sh).
+# No default features: the frozen build is made without v1-transition
+# (scripts/check-delegate-frozen.sh), the background proof's with it.
 default = []
 # Exports the delegate's FFI entry points (the `#[delegate]` macro gates them
 # on it); build-wasm.sh enables it. Native tests build without it.

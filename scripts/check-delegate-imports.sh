@@ -11,13 +11,13 @@
 # section to read, which is never a delegate that passes.
 #
 # Usage: scripts/check-delegate-imports.sh [delegate file]
-#        (default: the candidate; a raw module or fdev's wrapped form)
+#        (default: the frozen mail delegate; a raw module or fdev's wrapped form)
 # Exit status: 0 = every import is allowed, 1 = one is not.
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-FILE="${1:-$ROOT/published-contract/candidate/mail_delegate}"
+FILE="${1:-$ROOT/published-contract/wasm/v2/mail_delegate}"
 ALLOW="$ROOT/scripts/delegate-imports-allowlist.txt"
 
 python3 - "$FILE" "$ALLOW" <<'PY'
