@@ -1397,6 +1397,12 @@ impl InboxModel {
         pending
     }
 
+    /// Whether messages of the latest state are still with the delegate.
+    #[cfg(feature = "use-node")]
+    pub(crate) fn decrypting(&self) -> bool {
+        !self.in_flight.is_empty()
+    }
+
     /// A decryption that failed as a whole: its messages may be asked for
     /// again.
     pub fn release(&mut self, hashes: &[TokenAssignmentHash]) {

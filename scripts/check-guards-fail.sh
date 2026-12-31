@@ -1321,6 +1321,60 @@ ut "a retry reads before it writes" "$M/successor.rs" \
                 Err(e) if !is_unreadable(&e)' \
     '                Err(e) if !is_unreadable(&e)' \
     scenario_a_retry_does_not_count_what_already_arrived
+# Copies v0.2.x saved, joined with their messages.
+ut "copies: only an item the walk filed is one" "$M/copies.rs" \
+    '    if item.item.id != id16(&[&item.body]) {' '    if false {' \
+    a_join_cut_off_anywhere_is_finished_by_the_next
+ut "copies: the text is compared" "$M/copies.rs" \
+    '    if (from, title, content) != (&m.from, &m.title, &m.content) {' \
+    '    if false && (from, title, content) != (&m.from, &m.title, &m.content) {' \
+    another_message_is_not_taken_for_the_copied_one
+ut "copies: the sender's key is compared" "$M/copies.rs" \
+    '&& k.sender_vk != m.sender_vk => None' '&& false => None' \
+    another_message_is_not_taken_for_the_copied_one
+ut "copies: the send time is compared" "$M/copies.rs" \
+    '(at == sent).then_some' '(at == sent || true).then_some' \
+    another_message_is_not_taken_for_the_copied_one,a_read_copy_marks_only_its_own_twin
+ut "copies: a message sent after it was read" "$M/copies.rs" \
+    '(sent <= k.kept_at).then_some' '(sent <= k.kept_at || true).then_some' \
+    another_message_is_not_taken_for_the_copied_one
+ut "copies: a message sent after the archiving" "$M/copies.rs" \
+    'if sent > a.archived_at => None' 'if false => None' \
+    another_message_is_not_taken_for_the_copied_one
+ut "copies: the thread is compared" "$M/copies.rs" \
+    '(copied == *thread).then_some' '(copied == *thread || true).then_some' \
+    another_message_is_not_taken_for_the_copied_one
+ut "copies: the surest match goes first" "$M/copies.rs" \
+    'for wanted in [Likeness::Likely, Likeness::Possible] {' \
+    'for wanted in [Likeness::Possible, Likeness::Likely] {' \
+    a_message_takes_the_copy_that_fits_best
+ut "copies: an archived copy leaves a read twin alone" "$M/copies.rs" \
+    'free.min_by_key(|h| read_for_certain[*h])' 'free.min_by_key(|_| false)' \
+    a_read_and_an_archived_twin_each_get_their_own_copy
+ut "copies: a cut-off archive is finished on the same message" "$M/copies.rs" \
+    'h.archived.as_deref() == Some(copy.item.body.as_slice());' \
+    'h.archived.as_deref() == Some(copy.item.body.as_slice()) && false;' \
+    a_copy_that_comes_back_joins_the_same_message,a_join_cut_off_anywhere_is_finished_by_the_next
+ut "copies: a message deleted meanwhile stays deleted" "$M/copies.rs" \
+    '    if flags.is_some_and(|f| f.deleted) {' '    if false && flags.is_some() {' \
+    a_message_deleted_while_its_copy_moves_stays_deleted
+ut "copies: archiving removes the import" "$M/copies.rs" \
+    '                delete(store, &kept).await?;' '                let _ = kept;' \
+    an_archived_message_does_not_return_to_the_inbox
+ut "copies: a joined message is marked read" "$M/copies.rs" \
+    '            read: true,' '            read: false,' \
+    a_read_message_appears_once_under_its_own_id
+ut "copies: a joined copy goes" "$M/copies.rs" \
+    '    delete(store, &copy.item).await?;' '' \
+    a_read_message_appears_once_under_its_own_id,an_archived_message_does_not_return_to_the_inbox
+ut "copies: they wait for the snapshot" "$M/scrub.rs" \
+    '!built_in || ledger.snapshot_rows.contains_key(&e.generation)' \
+    '!built_in || !ledger.snapshot_rows.contains_key(&e.generation) || true' \
+    copies_wait_for_the_snapshot_of_every_row
+ut "copies: a refused copy does not hold up the rest" "$M/copies.rs" \
+    'if matches!(e, CallError::Unknown(_)) {' 'if true {' \
+    a_refused_copy_does_not_hold_up_the_rest
+# End of the copies.
 guard "send asks the gate" "$STAGE/ui/src/app.rs" \
     '            migration_view::gate(user.read().logged_id().map(|i| i.confirmed))' \
     '            (|_: Option<bool>| migration_view::Gate::Go)(user.read().logged_id().map(|i| i.confirmed))' \

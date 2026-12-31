@@ -424,6 +424,20 @@ normal operations, which never overwrite; `node.rs` is the real transport.
   predecessor. `NotFound` is one only for an identity known to have arrived
   (`ArrivedIdentities`), because the delegate answers the same for one that is
   still on its way. A user's deletion can still return on a transient retry.
+- **A saved copy is joined with its message (`copies.rs`):** v0.2.x leaves a read
+  message in its inbox and saves a copy too, and an archived one can come back
+  from another node. The walk files copies under a hash of the copy, so once the
+  inbox is decrypted the page marks the message read, or archives it, under its
+  own id and then deletes the copy. It does so only when every row that imported
+  has its scrub snapshot: earlier, a copy that is gone reads as one that never
+  arrived, and scrub never runs. An archived copy has no send time or sender
+  key, so it is matched by name, title, text, thread and "not sent after the
+  archiving", and takes one message at most. Documented limits: a message, read
+  or not, that agrees with an archived copy in all of these is taken for it (a
+  copy archived from a saved copy has no thread and agrees with any); a sender's
+  clock that ran ahead can make an archived message read as sent afterwards, so
+  it is not matched; and a message deleted in v0.2.x can return as unread,
+  because v0.2.x records only its position in the list.
 - **The journal and markers are delegate items** (`ItemKind::MigrationJournal`,
   `MigrationMarker`), per origin and never exported.
 - **Scrub (`scrub.rs`) clears the old copy, after a backup:** it is compiled in

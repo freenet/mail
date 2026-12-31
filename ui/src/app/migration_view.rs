@@ -165,7 +165,11 @@ where
     if !blockers.is_empty() {
         crate::log::info(format!("migration: not clearing yet: {blockers:?}"));
     }
+    let recorded = migration::scrub::recorded(&mut store, &outcome).await;
     if let Ok(listed) = ops::list_identities().await {
+        if recorded {
+            migration::copies::recorded(listed.iter().map(|i| i.addr)).await;
+        }
         let confirmed = migration::confirm_by_inbox(&mut PageStore, &mut inbox, &listed).await;
         if !confirmed.is_empty() {
             load_identities().await;
@@ -192,6 +196,7 @@ async fn move_orphans(alias: String, owner: Addr) {
     };
     crate::toast::push_toast_detached(text, level);
     crate::app::identity_store::load_identities().await;
+    migration::copies::copies_added(owner).await;
     let items = orphans::stored(&mut PageStore).await;
     if let Ok(items) = items {
         MIGRATION.write().orphans = orphans::groups(&items);
