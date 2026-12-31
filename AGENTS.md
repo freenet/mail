@@ -379,14 +379,14 @@ a build with `v1-transition`.
   an offline UI test never stands as proof of them.
 - **`cargo make test-e2e-inbox-v2`:** two real nodes, the build with
   `test-ghost-master`: delivery by pass, by invite and through the queue, Open
-  and RequireGhost, revocation, and a drain with every tab of the recipient
+  and RequireGhost, revocation, what "Share address" gives imported on the other node
+  and kept across a reload, and a drain with every tab of the recipient
   closed. That drain must come from the inbox's notification within 120 s (read
   from the peer's log line above). When it does not, the run waits up to 18.3 more minutes for the `rescan`
   wake-up, so it shows whether that fallback works, and then fails. The same
   run then does `live-state.spec.ts`: creating an identity and its backup, what a
   node keeps across reloads and tabs (drafts, settings, a rename, an identity
-  left at the recovery-key step), and "Share address" with its import on the
-  other node.
+  left at the recovery-key step).
 
 The `legacy_*.toml` registries are validated by `ui/build.rs`
 (`freenet-migrate-build`; an empty registry fails the build) and pinned by
@@ -1145,8 +1145,8 @@ to the gateway shell page's overlay HTML.
 Log assertions tail `<iso root>/gw/logs/freenet.*.log`
 (override via `FREENET_ISO_GW_LOG_DIR`) and grep for
 `UPDATE_PROPAGATION` and `allocate_token`; `live-state.spec.ts` looks for the
-node compiling the mail delegate's code hash (proof the identity went through
-the delegate on the node). Day-1 AFT cap is dodged by wiping node data per run, so
+node compiling the mail delegate's code hash (proof that the delegate the page
+embeds ran on the node). Day-1 AFT cap is dodged by wiping node data per run, so
 single-identity self-send works for the first send of the run.
 
 CI scope: `e2e-real-node.yml` runs both suites on every PR, on tags and

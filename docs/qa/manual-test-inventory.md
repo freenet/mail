@@ -32,8 +32,8 @@ manual gap by adding a test, flip status to `auto` and link the test.
 - **iso state**: `ui/tests/live-state.spec.ts`, real-node tests that need no
   v0.2.x sending: creating an identity and its backup, a node holding its own
   inbox, drafts, settings and a rename across reloads and tabs, an identity
-  left at the recovery-key step, the identities page staying still while it
-  loads, and "Share address" with its import on the other node. Run by
+  left at the recovery-key step, and the identities page staying still while
+  it loads. Run by
   `cargo make test-e2e-inbox-v2`, before and after a release freezes the
   delegate.
 - **inbox v2, offline** — `ui/tests/inbox-v2.spec.ts`: address and label
@@ -144,7 +144,7 @@ re-asserts the folder state. In-session offline coverage is a separate, weaker r
 | Behavior | Status | Test / recipe |
 |---|---|---|
 | Share modal contains six-word fingerprint + `name@address` | auto | offline: `opens with six-word fingerprint, address, and copy button` |
-| What Share gives works in "Add a contact" and "Import contact"; a v0.2.x address still imports | auto | offline (`inbox-v2.spec.ts`): `what Share gives works in both contact forms`; iso: `cargo make test-e2e-inbox-v2` |
+| What Share gives works in "Add a contact" and "Import contact"; a v0.2.x address still imports; imported contacts survive a reload | auto | offline (`inbox-v2.spec.ts`): `what Share gives works in both contact forms`; iso: `inbox-v2-live.spec.ts`, `inbox v2 between two nodes` |
 | Import contact: alias → resolves in compose | auto | offline: `import contact card → appears in contacts section → compose accepts alias` |
 | Verify checkbox tick → badge flips to verified | auto | offline: `ticking the verify card flips the contact's badge to verified` |
 | Verify button promotes unverified contact in place (#87) | auto | offline: `Verify button promotes an unverified contact in place` |
@@ -295,7 +295,7 @@ add/remove protocol.
 |---|---|---|
 | Peer down mid-send | manual | iso harness up, kill peer, alice sends, expect graceful failure (toast / Sent Failed) |
 | WebSocket reconnect | manual | Drop ws (devtools or kill node), reconnect, confirm UI recovers |
-| Own inbox durably held + fetchable cross-node (#288) | auto (iso) | `live-state.spec.ts` → `node holds its own inbox — no subscribe-before-get reject (#288)` (node-local: no NotFound for own inbox) + `live-state.spec.ts` → `a shared address imports on another node, survives a reload and takes mail` and `live-node.spec.ts` → `alice → bob across nodes: send + receive end-to-end (#81)` / `reply resolves after add-from-message under a different nickname (#289)` (cross-node import resolves `fm-verify-check` ⇒ recipient inbox fetchable from the other node). |
+| Own inbox durably held + fetchable cross-node (#288) | auto (iso) | `live-state.spec.ts` → `node holds its own inbox — no subscribe-before-get reject (#288)` (node-local: no NotFound for own inbox) + `inbox-v2-live.spec.ts` → `inbox v2 between two nodes` (Bob imports Fay by her v0.2.x address) and `live-node.spec.ts` → `alice → bob across nodes: send + receive end-to-end (#81)` / `reply resolves after add-from-message under a different nickname (#289)` (cross-node import resolves `fm-verify-check` ⇒ recipient inbox fetchable from the other node). |
 | Own inbox **self-heal re-PUT** after it fell off the network (NotFound → reconstruct + PUT-with-subscribe) | blocked (iso) | The re-PUT arm (`ui/src/api.rs` `ContractResponse::NotFound`) only fires when an own inbox key GETs NotFound (or an own AFT key, in a build with `v1-transition`). The iso 2-node net has **no churn**, so a freshly-PUT inbox never falls off — the NotFound branch cannot be naturally triggered. Reproducing needs a churn/expiry hook or a debug "drop my inbox from the network" affordance. Routing logic covered by the `notfound_routing` host unit tests in `ui/src/api.rs`. Manual recipe: identity created on an old build (pre-`subscribe:true`) → upgrade → open inbox → telemetry shows a fresh `put_request` for the inbox key + recipients can import. |
 | AFT slot exhaustion (day-1 cap, #85) | blocked | Issue #85 — needs tier configurability |
 | Concurrent same-alias sends from 2 devices | manual | Restore backup on second browser, both compose-and-send simultaneously, observe Sent rows |

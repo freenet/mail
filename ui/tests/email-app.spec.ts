@@ -2413,8 +2413,7 @@ test.describe("Rename identity (#32)", () => {
 });
 
 // Delete own identity (offline branch). Online use-node branch round-trips
-// through the identity-management delegate; covered by live-node.spec.ts
-// when the harness includes a delete step.
+// through the mail delegate; no real-node test deletes an identity yet.
 test.describe("Delete identity", () => {
   test("deletes an id-row after confirming the alias verbatim", async ({
     page,
@@ -2802,7 +2801,8 @@ test.describe("Sidebar fingerprint (#48)", () => {
 // the UI sets `Delivered` synchronously. These tests guard the offline
 // happy path; the use-node Pending → Delivered/Failed transitions are
 // driven by the api.rs UpdateResponse handler and exercised in
-// live-node.spec.ts.
+// live-node.spec.ts (the v0.2.x way of sending). What a release says after a
+// send is checked in inbox-v2-live.spec.ts.
 test.describe("Sent delivery state (#58)", () => {
   test("offline send marks the Sent row Delivered", async ({ page }) => {
     await page.goto("/");

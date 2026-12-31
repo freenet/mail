@@ -55,7 +55,8 @@ delete the row if the behavior is gone.
 | rust | `cargo test --workspace` |
 
 Iso harness is heavy (~5–10 min, full freenet net + dx build + headed
-browser). Don't run on every change — gate to tags / nightly.
+browser). CI runs it on every PR, on tags and nightly (`e2e-real-node.yml`);
+locally, run it when you touch what it covers.
 
 ## WIP settings gating
 
