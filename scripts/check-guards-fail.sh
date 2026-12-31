@@ -538,8 +538,7 @@ dt "inbox v2: a page cannot count one message as many uses" "$D/inbox_v2.rs" \
     '    if own_id != **id {' '    if false && own_id != **id {' \
     a_page_cannot_count_one_message_as_many_uses
 dt "inbox v2: an unreadable ledger entry never holds the time back" "$D/inbox_v2.rs" \
-    'let Ok(Some((generation, e))) = load::<LedgerEntry>(s, &at) else {' \
-    'let Some((generation, e)) = load::<LedgerEntry>(s, &at)? else {' \
+    '            _ => continue,' '            Ok(None) => continue, Err(e) => return Err(e),' \
     an_unreadable_ledger_entry_holds_up_neither_uses_nor_the_time
 dt "inbox v2: another pass id is held beside the first" "$D/inbox_v2.rs" \
     '            held.push(pass.clone());' '            held = vec![pass.clone()];' \
