@@ -126,6 +126,24 @@ impl ContactCard {
     }
 }
 
+/// What Share gives for `identity`: its address and, on a second line, the six
+/// words its contact compares. Both "Add a contact" and "Import contact" take
+/// it whole.
+pub(crate) fn share_text(identity: &Identity) -> String {
+    share_text_in(crate::v2::V1_SEND, identity)
+}
+
+fn share_text_in(v1_send: bool, identity: &Identity) -> String {
+    // The tests' v1 sender reaches people by their v0.2.x address.
+    let address = if v1_send {
+        ContactCard::from_identity(identity).encode()
+    } else {
+        crate::address::own_address(&identity.alias, &identity.addr.0)
+    };
+    let words = fingerprint_words(&identity.ml_dsa_vk_bytes(), &identity.ml_kem_ek_bytes());
+    format!("{address}\nverify: {}", words.join("-"))
+}
+
 /// Compute the bs58-encoded inbox `ContractInstanceId` for the given
 /// identity. Goes through `inbox_key_for` so the derivation stays in
 /// lockstep with the send path and the contract id check in
@@ -1268,6 +1286,34 @@ mod tests {
         let vk2 = vec![2u8; 1952];
         let ek = vec![0u8; 1184];
         assert_ne!(fingerprint_words(&vk1, &ek), fingerprint_words(&vk2, &ek));
+    }
+
+    /// A release shares the new address, which both forms take; only the
+    /// tests' v1 sender shares the v0.2.x one.
+    #[test]
+    fn share_gives_the_new_address() {
+        use crate::address::{Recipient, parse_recipient};
+        let mut me = real_own_identity("Alice", 0x31);
+        let text = share_text_in(false, &me);
+        let Ok(Recipient::Address { label, addr }) = parse_recipient(&text) else {
+            panic!("not a new address: {text}")
+        };
+        assert_eq!((label.as_deref(), addr), (Some("alice"), me.addr.0));
+        let words = fingerprint_words(&me.ml_dsa_vk_bytes(), &me.ml_kem_ek_bytes()).join("-");
+        assert!(text.ends_with(&format!("\nverify: {words}")), "{text}");
+
+        // A name that others' forms would refuse is left out.
+        me.alias = "Alice Smith".into();
+        let Ok(Recipient::Address { label, addr }) = parse_recipient(&share_text_in(false, &me))
+        else {
+            panic!("not a new address")
+        };
+        assert_eq!((label, addr), (None, me.addr.0));
+
+        let old = share_text_in(true, &me);
+        let first = old.lines().next().unwrap();
+        assert_eq!(first, identity_inbox_address(&me).unwrap());
+        assert!(ContactCard::decode(first).is_ok());
     }
 
     #[test]

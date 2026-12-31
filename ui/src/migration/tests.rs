@@ -2610,14 +2610,19 @@ fn share_and_send_go_through_the_gate() {
     );
 
     let sites = [
-        ("settings", include_str!("../app/settings.rs")),
-        ("login", include_str!("../app/login.rs")),
-        ("the prompt", include_str!("../app/migration_view.rs")),
+        ("settings", include_str!("../app/settings.rs"), 1, 0),
+        ("login", include_str!("../app/login.rs"), 1, 0),
+        ("the prompt", include_str!("../app/migration_view.rs"), 0, 1),
     ];
-    for (name, source) in sites {
+    for (name, source, shares, cards) in sites {
+        assert_eq!(
+            source.matches("address_book::share_text(").count(),
+            shares,
+            "{name}: a new share site needs the check"
+        );
         assert_eq!(
             source.matches("ContactCard::from_identity").count(),
-            1,
+            cards,
             "{name}: a new card site needs the check"
         );
     }

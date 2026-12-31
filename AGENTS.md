@@ -349,9 +349,11 @@ a build with `v1-transition`.
   UI embeds a frozen release delegate; `release.sh` runs `test-e2e-inbox-v2`
   and `test-e2e-legacy-migration`.
   Only this build publishes a token record and token-generator delegate for an
-  identity. Every build publishes a new identity's v0.2.x inbox, because "Share
-  address" gives its address and importing a contact reads their keys from it.
-  The build carries the
+  identity, and only in it does "Share address" give the v0.2.x address: every
+  other build shares `name@address` (`address_book::share_text`), which "Add a
+  contact" and "Import contact" both take. Every build publishes a new
+  identity's v0.2.x inbox; importing a contact by a v0.2.x address, which v0.2.x
+  users still have, reads their keys from it. The build carries the
   marker `freenet-mail:v1-send-built-in`, which `scripts/check-release-scrub.sh`
   refuses in a production publish.
 
@@ -1161,10 +1163,11 @@ included, is only in `cargo make test-e2e-real-node` and
 2. `cargo make publish-email-test` in another
 3. Open the published webapp URL in the browser
 4. Create identity A and identity B
-5. As B, click "Share address" and copy the share text — bs58 inbox
-   address (~44 chars) on its own line, optionally followed by a
-   `verify: <six words>` fingerprint line for out-of-band verification (#249)
-6. As A, click "+ Import contact", paste B's card, set a local label, click Import
+5. As B, click "Share address" and copy the share text: `name@address` (36
+   characters after the `@`), then a `verify: <six words>` fingerprint line for
+   out-of-band verification
+6. As A, click "+ Import contact", paste B's share text, set a local label, click
+   Import (Settings, Address & new contacts, Add a contact takes the same text)
 7. A sends a message to B by typing the imported alias into the To field
    (the compose form should show a fingerprint badge once the alias resolves);
    the outcome names B's new-contacts queue
