@@ -1703,7 +1703,7 @@ fn state_broadcast_with_older_last_update_keeps_local_settings() {
 }
 
 /// What a node holds after the UI published an empty inbox at `placeholder`,
-/// dated just after the epoch, and the owner's old inbox then arrived with a
+/// dated at the epoch, and the owner's old inbox then arrived with a
 /// message the owner's own lower tier let in.
 fn old_inbox_arrives_over(placeholder: Tier) -> Result<Inbox, String> {
     use freenet_stdlib::prelude::UpdateData;
@@ -1728,7 +1728,7 @@ fn old_inbox_arrives_over(placeholder: Tier) -> Result<Inbox, String> {
     let empty = make_inbox_state(
         &owner_sk,
         vec![],
-        chrono::DateTime::from_timestamp_micros(1_800_000_000).unwrap(),
+        chrono::DateTime::UNIX_EPOCH,
         make_settings_with_policy(placeholder, 365 * 24 * 3600),
     );
     Inbox::update_state(make_params(&owner_vk), empty, vec![UpdateData::State(old)])
@@ -1747,6 +1747,31 @@ fn an_empty_inbox_at_the_lowest_tier_takes_the_owners_old_one() {
     assert_eq!(json["messages"].as_array().unwrap().len(), 1);
 
     assert!(old_inbox_arrives_over(InboxSettings::default().minimum_tier).is_err());
+}
+
+/// An owner who never changed the settings has an inbox dated just after the
+/// epoch (the UI's `initial_state_time`). It keeps its tier too, whichever of
+/// the two a node held first.
+#[test]
+fn the_placeholder_never_lowers_the_tier_of_an_untouched_inbox() {
+    use freenet_stdlib::prelude::UpdateData;
+
+    let owner_sk = make_inbox_keypair();
+    let owner_vk = inbox_verifying_key(&owner_sk);
+    let state = |tier, at| {
+        make_inbox_state(&owner_sk, vec![], at, make_settings_with_policy(tier, 365 * 86_400))
+    };
+    let untouched = || {
+        let created = chrono::DateTime::from_timestamp_micros(1_700_000_000).unwrap();
+        state(Tier::Min10, created)
+    };
+    let placeholder = || state(Tier::Min1, chrono::DateTime::UNIX_EPOCH);
+    for (held, arriving) in [(untouched(), placeholder()), (placeholder(), untouched())] {
+        let update = vec![UpdateData::State(arriving)];
+        let merged = Inbox::update_state(make_params(&owner_vk), held, update).unwrap();
+        let merged = Inbox::try_from(&unwrap_valid(merged)).unwrap();
+        assert!(merged.settings.minimum_tier == Tier::Min10);
+    }
 }
 
 // ─── #253: settings + last_update bound into the inbox signature ──────────

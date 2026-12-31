@@ -938,12 +938,12 @@ async fn finish_sending_bypass(
 }
 
 /// When the page's initial inbox state says it was last updated. The inbox
-/// contract keeps the settings with the newer time, and an initial state is
-/// also PUT where an inbox may exist that this node has not found: by the
-/// #288 self-heal, perhaps with a contract migration under way or just after a
-/// restore. So it is dated just after the epoch, before any settings an owner
-/// ever signed, and always loses to them. A microsecond per second, so that
-/// of two initial states the later one still wins.
+/// contract keeps the settings with the newer time, and an initial state may be
+/// PUT where an inbox exists that this node has not found. So it is dated just
+/// after the epoch, before any settings an owner ever signed, and always loses
+/// to them. A microsecond per second, so that of two initial states the later
+/// one still wins. The #288 self-heal's is dated before all of these
+/// (`identity_store::placeholder_inbox_state`).
 pub(crate) fn initial_state_time(now: DateTime<Utc>) -> DateTime<Utc> {
     DateTime::from_timestamp_micros(now.timestamp()).unwrap_or_default()
 }
@@ -953,7 +953,11 @@ pub(crate) fn initial_state_time(now: DateTime<Utc>) -> DateTime<Utc> {
 /// arrives after all, the contract checks its messages against the settings the
 /// node already holds, before it takes over the newer settings. With any higher
 /// tier it would refuse the whole inbox of an owner who had chosen a lower one.
-/// If there was no inbox, the owner's next change in Settings replaces this.
+///
+/// If there was no inbox, this tier stays until the owner changes the policy in
+/// Settings, which until then shows their stored choice and not this. One limit:
+/// mail that came in at this tier must be deleted before the contract accepts a
+/// higher one, whether from Settings or from the old inbox.
 pub(crate) const PLACEHOLDER_TIER: Tier = Tier::Min1;
 
 /// Have the mail delegate sign a v1 inbox authority payload for `addr`, last

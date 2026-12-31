@@ -409,6 +409,7 @@ mod notfound_routing {
             "create_contract",
             "spawn_detached",
             "initial_inbox_state",
+            "placeholder_inbox_state",
             "put",
             "await",
         ] {
@@ -1725,7 +1726,8 @@ mod identity_management {
 /// thing done on a new node, which may not have joined the network yet: the node
 /// then answers the GET with an error that names no contract, or not at all. So
 /// the GET is sent again until something answers it, and the user is told if
-/// nothing did. No answer never counts as "there is no inbox".
+/// nothing did. No answer never counts as "there is no inbox". (The node also
+/// says NotFound when its search timed out: `inbox::PLACEHOLDER_TIER`.)
 #[cfg_attr(not(feature = "use-node"), allow(dead_code))]
 mod restored_inbox {
     use std::cell::RefCell;
@@ -4115,12 +4117,9 @@ pub(crate) async fn node_comms(
                         let mut client = client.clone();
                         crate::app::identity_store::spawn_detached(async move {
                             let put = async {
-                                let state = crate::app::identity_store::initial_inbox_state(
-                                    &identity,
-                                    crate::inbox::PLACEHOLDER_TIER,
-                                    identity.max_age_secs,
-                                )
-                                .await?;
+                                let state =
+                                    crate::app::identity_store::placeholder_inbox_state(&identity)
+                                        .await?;
                                 inbox_management::create_contract(&mut client, &identity, state)
                                     .await
                             };

@@ -2756,7 +2756,7 @@ test.describe("Live node E2E", () => {
     // The contract then refused the old inbox, whose mail had come in at the
     // lower tier its owner had chosen, so that mail never arrived.
     test.skip(!PEER_BASE_URL, "needs FREENET_EMAIL_BASE_URL to include the contract id");
-    test.setTimeout(600_000);
+    test.setTimeout(780_000);
     const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
     const [ada, zed] = [`ada${run}`, `zed${run}`];
     const row = (app: FrameLocator, alias: string) =>
@@ -2844,6 +2844,22 @@ test.describe("Live node E2E", () => {
       await zedPage.waitForTimeout(61_000); // Zed's next one-minute token
       await composeAndSend(zedApp, ada, "after-the-move", "sent at the lowered tier");
       await expect(newApp.getByText(/after-the-move/)).toBeVisible({ timeout: 90_000 });
+
+      // A restored identity that has no inbox anywhere gets one.
+      const none = `none${run}`;
+      await newPage.goto(PEER_BASE_URL);
+      await newApp.locator('[data-testid="fm-id-restore"]').click({ timeout: 90_000 });
+      await newApp
+        .locator('[data-testid="fm-restore-file"]')
+        .setInputFiles(path.join(__dirname, "../src/app/testdata/identity-backup-v2.json"));
+      await newApp.locator('[data-testid="fm-restore-alias"]').fill(none);
+      await newApp.locator('[data-testid="fm-restore-submit"]').click();
+      await expect
+        .poll(() => lines.some((l) => l.includes("own inbox re-published") && l.includes(none)), {
+          message: "the node stored an inbox for the identity that had none",
+          timeout: 180_000,
+        })
+        .toBe(true);
 
       // A brand new identity on that node still publishes its inbox.
       const fresh = `new${run}`;
