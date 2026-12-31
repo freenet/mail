@@ -477,6 +477,33 @@ dt "inbox v2: a tombstone is kept until the network has the time past it" "$D/in
     '    let owner = version.map(|v| sign_owner(me, &rec, v, tombstones));' '    rec.tombstones = tombstones.clone();
     let owner = version.map(|v| sign_owner(me, &rec, v, tombstones));' \
     a_tombstone_is_kept_until_the_network_has_the_time_past_it
+dt "inbox v2: a page's copy never makes the record forget a tombstone" "$D/inbox_v2.rs" \
+    'rec.tombstones.extend(newest.map(|(t, id)| (id, t)));' 'let _ = newest;' \
+    a_pages_copy_never_makes_the_record_forget_a_tombstone
+dt "inbox v2: a use signed after the state's owner record is not counted from" "$D/inbox_v2.rs" \
+    '&& u.owner_version <= owner_version' '&& (u.owner_version <= owner_version || true)' \
+    a_page_cannot_make_up_a_count
+dt "inbox v2: a record with every list full still saves" "$D/store.rs" \
+    'ItemKind::InboxV2 => MAX_RESPONSE_BYTES - RESPONSE_HEADROOM,' 'ItemKind::InboxV2 => MAX_ITEM_BYTES,' \
+    a_record_with_every_list_full_still_saves
+dt "inbox v2: a pass whose entry is gone holds no place under the cap" "$D/inbox_v2.rs" \
+    'rec.issued.retain(|_, pass_id| !gone(pass_id));' 'let _ = &gone;' \
+    a_prune_that_was_cut_off_holds_no_place_under_the_caps
+dt "inbox v2: a pass that only fails to read keeps its place" "$D/inbox_v2.rs" \
+    '&& (!listed.contains(pass_id.as_slice())' '&& (true' \
+    a_prune_that_was_cut_off_holds_no_place_under_the_caps
+dt "inbox v2: a pass the index lost keeps its place while it reads" "$D/inbox_v2.rs" \
+    'matches!(s.read(&item_rel(&at)), Ok(None))' 'true' \
+    a_prune_that_was_cut_off_holds_no_place_under_the_caps
+dt "inbox v2: a pass that is gone leaves no count of absent looks" "$D/inbox_v2.rs" \
+    'rec.absent_looks.retain(|c, _| issued.contains_key(c));' 'let _ = &issued;' \
+    a_prune_that_was_cut_off_holds_no_place_under_the_caps
+dt "inbox v2: a stranger's tombstone that gave way leaves the record" "$D/inbox_v2.rs" \
+    '.filter(|(id, t)| !in_window(t) && !dropped.contains(id))' '.filter(|(_, t)| !in_window(t))' \
+    a_strangers_tombstone_that_gave_way_leaves_the_record
+dt "inbox v2: contact passes stop at their cap" "$D/inbox_v2.rs" \
+    'if !rec.issued.contains_key(&contact) && rec.issued.len() >= MAX_CONTACT_PASSES {' 'if false {' \
+    contact_passes_stop_at_their_cap_until_a_dead_one_gives_way
 dt "inbox v2: a republish keeps the tombstones its time makes needless" "$D/inbox_v2.rs" \
     'sign_owner(&me, &rec, version, tombstones);' '{
         rec.tombstones = tombstones.clone();
@@ -610,7 +637,7 @@ dt "inbox v2: dead held passes give way at the cap" "$D/inbox_v2.rs" \
     '} else if pruned || prune_held(s, &me.addr)? == 0 {' '} else if true {' \
     dead_held_passes_give_way_at_the_cap
 dt "inbox v2: owner changes keep a job's tombstones" "$D/inbox_v2.rs" \
-    'rec.tombstones = tombstones.clone();' 'let _ = &rec.tombstones;' \
+    'std::mem::replace(&mut rec.tombstones, tombstones.clone());' 'rec.tombstones.clone();' \
     a_stale_page_state_keeps_what_a_job_tombstoned
 dt "inbox v2: full storage blocks only the changes that drop unstored mail" "$D/inbox_v2.rs" \
     'if hit.iter().any(|id| drained.unstored.contains(*id)) {' 'if !drained.unstored.is_empty() {' \

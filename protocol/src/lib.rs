@@ -27,7 +27,8 @@ pub const PROTOCOL_VERSION: u16 = 1;
 /// it. The one exception is an `ExportForSuccessor` page holding a single
 /// secret too large to fit.
 pub const MAX_RESPONSE_BYTES: usize = 512 * 1024;
-/// Largest body one stored item may have.
+/// Largest body one stored item may have. The delegate's own inbox record
+/// (`ItemKind::InboxV2`) may be larger, but always fits a response.
 pub const MAX_ITEM_BYTES: usize = 256 * 1024;
 /// Most ciphertexts one `DecryptV1` call may carry.
 pub const MAX_DECRYPT_BATCH: usize = 32;
