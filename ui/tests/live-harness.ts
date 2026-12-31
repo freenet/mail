@@ -75,6 +75,9 @@ export async function createIdentity(page: Page, alias: string) {
       (l) => l.includes("own inbox state loaded") && l.includes(`\`${alias}\``),
     ).length;
   const loadedBefore = inboxesLoaded();
+  // Shown once the mail delegate has answered, which on a busy machine takes
+  // a new node longer than a click waits.
+  await expect(a.locator(tid(TID.fmIdCreate))).toBeVisible({ timeout: 60_000 });
   await a.locator(tid(TID.fmIdCreate)).click();
   await a.locator('[data-testid="fm-create-alias-input"]').fill(alias);
   await a.locator('[data-testid="fm-create-submit"]').click();
