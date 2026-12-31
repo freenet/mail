@@ -3,7 +3,8 @@ name: E2E (real node)
 # Heavy: brings up a real isolated 2-node Freenet network, publishes the
 # webapp, and drives the UI with Playwright: sending as a release does, and,
 # until a release delegate is embedded, the v0.2.x way too (see the run steps).
-# Runs on tags, every PR, nightly and manual dispatch. See AGENTS.md §"Automated real-node harness".
+# Runs on tags, every PR, nightly and manual dispatch.
+# See AGENTS.md §"Automated real-node harness".
 
 on:
   push:
@@ -165,9 +166,8 @@ jobs:
 
       - name: Run real-node E2E, the v0.2.x way
         # test-e2e-real-node sends the v0.2.x way, which only the candidate
-        # delegate allows. Once a release freezes the delegate and the UI
-        # embeds that, run what release.sh runs.
-        # That is the steps below; this one then does nothing.
+        # delegate allows. Once the UI embeds a release's frozen delegate, this
+        # does nothing, and the steps below run what release.sh runs.
         run: |
           if grep -q 'published-contract/candidate/mail_delegate"' ui/src/mail_delegate/node.rs; then
             cargo make test-e2e-real-node
