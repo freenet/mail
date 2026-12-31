@@ -1759,7 +1759,12 @@ fn the_placeholder_never_lowers_the_tier_of_an_untouched_inbox() {
     let owner_sk = make_inbox_keypair();
     let owner_vk = inbox_verifying_key(&owner_sk);
     let state = |tier, at| {
-        make_inbox_state(&owner_sk, vec![], at, make_settings_with_policy(tier, 365 * 86_400))
+        make_inbox_state(
+            &owner_sk,
+            vec![],
+            at,
+            make_settings_with_policy(tier, 365 * 86_400),
+        )
     };
     let untouched = || {
         let created = chrono::DateTime::from_timestamp_micros(1_700_000_000).unwrap();

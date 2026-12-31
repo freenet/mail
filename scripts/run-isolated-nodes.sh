@@ -384,13 +384,20 @@ wipe() {
     echo "wiped $ROOT"
 }
 
-# The peer's user moves to a new computer: a new node with nothing on it, on
-# the same ports. Its old logs are kept.
+# The peer's user moves to a new computer: a new node with nothing on it. Its
+# WebSocket port stays, so the tests find it, and its old logs are kept. Its
+# network port is new, as another computer's address would be: the gateway
+# remembers which streams it had from an address, and silently drops a new
+# node's upload there when the stream id repeats (freenet-core issue 5734).
 wipe_peer() {
     check_ours
     refuse_foreign_port "$PEER_PORT_WS" "$PEER_PIDFILE"
     stop_recorded "$PEER_PGIDFILE" "$PEER_PIDFILE"
     rm -rf "$PEER_HOME" "$PEER_DATA" "$PEER_CONFIG"
+    PEER_PORT_NET=$(python3 -c 'import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])')
     echo "wiped the peer under $ROOT"
     up
 }
