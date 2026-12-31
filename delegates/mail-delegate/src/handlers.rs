@@ -20,15 +20,12 @@ use crate::env::Env;
 use crate::inbox_v2;
 use crate::jobs::{Tick, Trigger};
 use crate::store::{
-    self, ALL_KINDS, IDENTITY_INDEX, MAX_IDENTITIES, Origin, Space, fail, identity_rel, index_rel,
-    item_rel,
+    self, ALL_KINDS, IDENTITY_INDEX, MAX_IDENTITIES, Origin, RESPONSE_HEADROOM, Space, fail,
+    identity_rel, index_rel, item_rel,
 };
 use crate::watch;
 
 pub type OpResult = Result<Reply, Failure>;
-
-/// Room left in a response for its envelope around the payload.
-const RESPONSE_HEADROOM: usize = 16 * 1024;
 
 /// The single entry point.
 pub fn process(
@@ -1086,7 +1083,7 @@ fn check_item(s: &Space<'_>, item: &ItemRef) -> Result<(), Failure> {
 }
 
 /// The pending marker of an item write; see [`store::pending_item_rel`].
-fn pending_rel(item: &ItemRef) -> String {
+pub(crate) fn pending_rel(item: &ItemRef) -> String {
     store::pending_item_rel(item)
 }
 
@@ -1156,7 +1153,7 @@ pub fn put_item(
     expected_gen: Option<u64>,
 ) -> OpResult {
     check_item(s, &item)?;
-    if body.len() > MAX_ITEM_BYTES {
+    if body.len() > store::max_bytes(item.kind) {
         return Err(fail(FailureCode::BadInput, "item body is too large"));
     }
     let rel = item_rel(&item);
