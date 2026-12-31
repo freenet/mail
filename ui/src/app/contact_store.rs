@@ -329,6 +329,8 @@ where
     P: FnMut(Vec<u8>, Option<u64>) -> PF,
     PF: std::future::Future<Output = Result<u64, CallError>>,
 {
+    // From before the read, which the write's own count does not cover.
+    let _in_flight = crate::pending_saves::begin();
     let mut attempt = 0;
     loop {
         let generation = match get().await {
@@ -1090,6 +1092,24 @@ mod tests {
         assert_eq!(&*saved.local_alias, "bob");
         block_on(remove(&vk)).unwrap();
         address_book::clear_for_test();
+    }
+
+    /// "Add a contact" saves without the queue, and a save reads what is
+    /// stored before it writes: that read counts as pending too, or a reload
+    /// during it loses a contact the page already shows, without a warning.
+    #[test]
+    fn a_save_is_counted_as_pending_while_it_reads_what_is_stored() {
+        use futures::executor::block_on;
+        let before = crate::pending_saves::pending();
+        let get = || async {
+            assert_eq!(crate::pending_saves::pending(), before + 1);
+            Ok(None)
+        };
+        block_on(store_replacing(b"new".to_vec(), get, |_, _| async {
+            Ok(1)
+        }))
+        .unwrap();
+        assert_eq!(crate::pending_saves::pending(), before, "answered");
     }
 
     /// A contact write counts as pending from when it is queued. The writer
