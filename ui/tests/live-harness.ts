@@ -270,13 +270,18 @@ export async function openFolder(page: Page, folder: "inbox" | "sent" | "drafts"
   await expect(button).toHaveClass(/\bactive\b/);
 }
 
-/** Reload once the page says that the node has answered every save. */
-export async function reloadSaved(page: Page) {
+/** Wait until the page says that the node has answered every save. */
+export async function saved(page: Page) {
   await expect(app(page).locator("html"), "no save is in flight").toHaveAttribute(
     "data-pending-saves",
     "0",
     { timeout: 30_000 },
   );
+}
+
+/** Reload once every save is answered. */
+export async function reloadSaved(page: Page) {
+  await saved(page);
   await page.reload();
   await expect(app(page).locator(".brand-name").first()).toContainText(APP_NAME, {
     timeout: 60_000,

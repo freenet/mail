@@ -643,7 +643,7 @@ pub(crate) fn persist_read(alias: &str, id: MessageId, kept: KeptMessage, what: 
         return;
     }
     let key = state_key(alias);
-    let _task = dioxus::core::spawn_forever(async move {
+    crate::pending_saves::spawn_save(async move {
         let result =
             send_read_mark_with_retry(|| items::mark_read(key.clone(), id, kept.clone())).await;
         if let Err(e) = result {

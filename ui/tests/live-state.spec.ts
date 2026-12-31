@@ -24,6 +24,7 @@ import {
   pump,
   recordEvidence,
   reloadSaved,
+  saved,
   sees,
   send,
   settings,
@@ -1021,6 +1022,8 @@ test.describe("Live node state", () => {
       // A delete is not reported done before the node has it: a reload in
       // that window brings the message back.
       const toDelete = await openMessage(bobPage, deleted);
+      // Opening it saves its read mark: only the delete may be held below.
+      await saved(bobPage);
       holding = true;
       await toDelete.locator(tid(TID.fmDelete)).click();
       await expect(listed(bobPage, deleted)).toHaveCount(0);

@@ -1,6 +1,6 @@
 //! Writes this page has started that the mail delegate has not yet
-//! answered (drafts, the Sent copy, archive, delete, settings, contacts),
-//! and sends not yet handed to the node.
+//! answered (drafts, the Sent copy, read marks, archive, delete, settings,
+//! contacts), and sends not yet handed to the node.
 //!
 //! Each is async: it reaches the node over its WebSocket a few round trips
 //! later, in a task that outlives the component that started it. A reload
@@ -30,6 +30,19 @@ pub(crate) fn begin() -> PendingSave {
     });
     publish(n);
     PendingSave(())
+}
+
+/// Run `save` in a task that outlives the view that starts it, counted as in
+/// flight from now until it ends. A guard taken inside the task, or by the
+/// writes it makes, starts too late: the task runs after this returns, and a
+/// save of several steps reads from the node before it writes. A reload in
+/// between lost it while the count said nothing was in flight.
+pub(crate) fn spawn_save(save: impl std::future::Future<Output = ()> + 'static) {
+    let in_flight = begin();
+    let _task = dioxus::core::spawn_forever(async move {
+        let _in_flight = in_flight;
+        save.await;
+    });
 }
 
 impl Drop for PendingSave {
