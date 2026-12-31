@@ -1205,15 +1205,10 @@ fn ScrContacts() -> Element {
         let Some(active) = user.read().logged_id().cloned() else {
             return;
         };
-        let card = address_book::ContactCard::from_identity(&active);
-        let fp =
-            address_book::fingerprint_words(&active.ml_dsa_vk_bytes(), &active.ml_kem_ek_bytes())
-                .join("-");
-        let share_text = format!("{}\nverify: {}", card.encode(), fp);
         share_pending.set(crate::app::login::SharePending {
             data: Some(crate::app::login::SharePendingData {
                 alias: active.alias.to_string(),
-                share_text,
+                share_text: address_book::share_text(&active),
             }),
         });
         share_contact_form.write().0 = true;

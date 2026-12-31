@@ -9,14 +9,15 @@ import {
   CONTRACT_ID,
   createIdentity,
   GW,
+  importContact,
   open,
   openIdentity,
   PEER,
   PEER_URL,
   pump,
   recordEvidence,
-  send,
   settings,
+  shareOf,
 } from "./live-harness";
 
 // What the app keeps on a real node, whichever way it sends: identities,
@@ -134,7 +135,9 @@ test.describe("Live node state", () => {
       // delegate it compiles the module and logs "Module cache miss —
       // compiling" with the code hash (info level, freenet >= 0.2.151).
       // Fresh iso nodes start with an empty module cache, so the line is
-      // always there, and it names exactly the delegate the UI embeds.
+      // always there, and it names exactly the delegate the UI embeds. An
+      // earlier spec of the run may have caused it: it shows that this
+      // delegate ran here, the reload above that this identity was kept.
       // (A UI `log::info` line would not do: in the browser it goes to the
       // console only, never to the gateway log.)
       const codeHash = embeddedDelegateHash();
@@ -287,8 +290,8 @@ test.describe("Live node state", () => {
   // creates an identity on the peer and inspects the peer log. The gate:
   //   - NEGATIVE: peer log must NOT contain a `Rejecting SUBSCRIBE … not
   //     cached locally` for bob's inbox (the exact broken symptom).
-  //   - POSITIVE: bob opens his own inbox and the app does not surface a
-  //     `ContractResponse(NotFound)` for it in the console.
+  //   - POSITIVE: bob opens his own inbox and the app never logs that the
+  //     network does not have it.
   test("node holds its own inbox — no subscribe-before-get reject (#288)", async ({
     browser,
   }) => {
@@ -297,13 +300,16 @@ test.describe("Live node state", () => {
     // New, so the node cannot hold its inbox from an earlier test.
     const alias = `holds${run}`;
     const bobCtx = await browser.newContext();
-    const consoleErrors: string[] = [];
+    const missing: string[] = [];
     try {
       const bobPage = await open(bobCtx, PEER_URL);
-      // Capture console so a NotFound for bob's own inbox is observable
-      // (the exact error the live browser repro showed under the bug).
+      // What the app logs, at info level, when a GET of the user's own inbox
+      // is answered NotFound; the reveal-step test below waits for this line.
       bobPage.on("console", (msg) => {
-        if (msg.type() === "error") consoleErrors.push(msg.text());
+        const t = msg.text();
+        if (t.includes("own inbox not found on the network") && t.includes(`\`${alias}\``)) {
+          missing.push(t);
+        }
       });
       await createIdentity(bobPage, alias);
 
@@ -343,13 +349,7 @@ test.describe("Live node state", () => {
       // Allow the inbox GET round trip to settle, then assert no NotFound
       // for the inbox surfaced in the console.
       await bobPage.waitForTimeout(5_000);
-      const notFound = consoleErrors.filter((t) =>
-        /ContractResponse\(NotFound/.test(t),
-      );
-      expect(
-        notFound,
-        `bob's own inbox must not GET NotFound (regression for #288). errors: ${notFound.join(" | ")}`,
-      ).toEqual([]);
+      expect(missing, "the node holds bob's own inbox (regression for #288)").toEqual([]);
     } finally {
       await bobCtx.close().catch(() => {});
       stopPeerPump();
@@ -400,45 +400,13 @@ test.describe("Live node state", () => {
       // alice's settings can list as verified).
       await createIdentity(page, alice);
 
-      // Generate bob's share card by spinning a second browser context
-      // long enough to read his bs58 inbox address. The actual cross-
-      // node send + receive isn't exercised here; we just need bob's
-      // VK in alice's verified-senders set.
+      // Bob, in a second browser context, only shares his address: nothing is
+      // sent here, alice just needs his VK in her verified-senders set.
       const bobCtx = await browser.newContext();
       try {
         const bobPage = await open(bobCtx, PEER_URL);
         await createIdentity(bobPage, bob);
-        const bobApp = bobPage.frameLocator("iframe#app");
-        await bobApp
-          .locator(
-            `[data-testid="fm-id-row"][data-alias="${bob}"] [data-testid="fm-id-share"]`,
-          )
-          .click();
-        const bobShare = bobApp.locator('[data-testid="fm-share-modal"]');
-        await bobShare.waitFor({ timeout: 5_000 });
-        const bobCard = (await bobShare.getAttribute("data-share-text")) ?? "";
-        expect(bobCard).toMatch(/^[1-9A-HJ-NP-Za-km-z]{43,44}\nverify: /);
-
-        // Alice imports bob (verified).
-        await app.locator('[data-testid="fm-contact-import"]').click();
-        await app
-          .locator('[data-testid="fm-import-contact-modal"] textarea')
-          .fill(bobCard);
-        await app
-          .locator('input[placeholder="e.g. Alice (work)"]')
-          .fill(bob);
-        const verifyCheck = app.locator('[data-testid="fm-verify-check"]');
-        // Post-#249 the verify-check renders after the import-time Get
-        // on bob's inbox returns.
-        await verifyCheck.waitFor({ timeout: 30_000 });
-        await verifyCheck.click();
-        await app.locator('[data-testid="fm-import-submit"]').click();
-        await expect(
-          app.locator(
-            `[data-testid="contact-row"][data-alias="${bob}"]`,
-          ),
-          "bob imported as verified contact",
-        ).toBeVisible({ timeout: 15_000 });
+        await importContact(page, await shareOf(bobPage, bob), bob, true);
       } finally {
         await bobCtx.close().catch(() => {});
       }
@@ -714,7 +682,8 @@ test.describe("Live node state", () => {
     // Creating an identity stores it in the mail delegate at once; its
     // inboxes are published only when the user presses Continue on the reveal
     // step. If the tab is reloaded before that, the next load lists the
-    // identity and GETs its v0.2.x inbox (the one "Share address" gives), the
+    // identity and GETs its v0.2.x inbox (which contacts who still use v0.2.x
+    // addresses import from), the
     // node answers NotFound (nobody holds it), and the #288 self-heal re-PUTs
     // it. The same load makes the v2 inbox. Without that, the identity would be
     // listed but nobody could write to it.
@@ -868,66 +837,6 @@ test.describe("Live node state", () => {
     } finally {
       await ctx.close().catch(() => {});
       stopPump();
-    }
-  });
-
-  test("a shared address imports on another node, survives a reload and takes mail", async ({
-    browser,
-  }) => {
-    // "Share address" gives the identity's v0.2.x inbox, and importing it reads
-    // the keys from that inbox across the network. Mail to the contact then
-    // goes to the v2 inbox those keys give.
-    const stopGw = pump(GW);
-    const stopPeer = pump(PEER);
-    const gwCtx = await browser.newContext();
-    const peerCtx = await browser.newContext();
-    const run = `${Date.now().toString(36)}${test.info().repeatEachIndex}`;
-    const alice = `shalice${run}`;
-    const bob = `shbob${run}`;
-    try {
-      const gw = await open(gwCtx, BASE_URL);
-      const peer = await open(peerCtx, PEER_URL);
-      await createIdentity(gw, alice);
-      await createIdentity(peer, bob);
-
-      await app(peer)
-        .locator(`[data-testid="fm-id-row"][data-alias="${bob}"] [data-testid="fm-id-share"]`)
-        .click();
-      const share = app(peer).locator('[data-testid="fm-share-modal"]');
-      await share.waitFor({ timeout: 5_000 });
-      const card = (await share.getAttribute("data-share-text")) ?? "";
-      expect(card, "the share text holds the inbox address").toMatch(
-        /^[1-9A-HJ-NP-Za-km-z]{43,44}\nverify: /,
-      );
-      await share.locator(".modal-x").click();
-
-      await app(gw).locator('[data-testid="fm-contact-import"]').click();
-      await app(gw).locator('[data-testid="fm-import-contact-modal"] textarea').fill(card);
-      await app(gw).locator('input[placeholder="e.g. Alice (work)"]').fill(bob);
-      // Shown once the recipient's inbox has been read from the network.
-      const verify = app(gw).locator('[data-testid="fm-verify-check"]');
-      await verify.waitFor({ timeout: 60_000 });
-      await verify.click();
-      await app(gw).locator('[data-testid="fm-import-submit"]').click();
-      const row = app(gw).locator(`[data-testid="contact-row"][data-alias="${bob}"]`);
-      await expect(row, "the contact is listed").toBeVisible({ timeout: 30_000 });
-      await expect(
-        app(gw).locator("html"),
-        "the page says no save is still in flight",
-      ).toHaveAttribute("data-pending-saves", "0", { timeout: 30_000 });
-
-      await gw.reload();
-      await expect(row, "the contact is still listed after a reload").toBeVisible({
-        timeout: 60_000,
-      });
-      await openIdentity(gw, alice);
-      const outcome = await send(gw, bob, `to a shared address ${run}`);
-      await expect(outcome).toHaveAttribute("data-delivered", "true");
-    } finally {
-      stopGw();
-      stopPeer();
-      await gwCtx.close().catch(() => {});
-      await peerCtx.close().catch(() => {});
     }
   });
 });

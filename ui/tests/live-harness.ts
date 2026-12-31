@@ -49,7 +49,7 @@ export function pump(origin: string): () => void {
 
 export const app = (page: Page): FrameLocator => page.frameLocator("iframe#app");
 
-/** What each page logged, for `createIdentity`. */
+/** What each page logged, for the helpers below. */
 const consoleOf = new WeakMap<Page, string[]>();
 
 export async function open(ctx: BrowserContext, url: string): Promise<Page> {
@@ -94,13 +94,65 @@ export async function createIdentity(page: Page, alias: string) {
     .toBeGreaterThan(readyBefore);
 }
 
-export async function openIdentity(page: Page, alias: string) {
+/** Back to the list of identities. */
+async function toIdentities(page: Page) {
   const a = app(page);
   if (await a.locator(tid(TID.fmApp)).isVisible().catch(() => false)) {
     const burger = a.locator(tid(TID.fmHamburger));
     if (await burger.isVisible().catch(() => false)) await burger.click();
     await a.locator(tid(TID.fmLogout)).click();
   }
+}
+
+/** The whole text "Share address" copies for `alias`. */
+export async function shareOf(page: Page, alias: string): Promise<string> {
+  await toIdentities(page);
+  const a = app(page);
+  await a.locator(`${tid(TID.fmIdRow)}[data-alias="${alias}"] ${tid(TID.fmIdShare)}`).click();
+  const modal = a.locator(tid(TID.fmShareModal));
+  const text = (await modal.getAttribute("data-share-text")) ?? "";
+  await modal.locator(".modal-x").click();
+  await expect(modal).toHaveCount(0);
+  return text;
+}
+
+/** The v0.2.x address of `alias`, which the page logs when it loads that inbox. */
+export function oldAddressOf(page: Page, alias: string): string {
+  const line = (consoleOf.get(page) ?? []).find(
+    (l) => l.includes("own inbox state loaded") && l.includes(`\`${alias}\``),
+  );
+  return line?.match(/key=([1-9A-HJ-NP-Za-km-z]{43,44}),/)?.[1] ?? "";
+}
+
+/**
+ * Import a contact with the form on the identity list, ticking that the words
+ * were compared if `verified`. Returns the name the form suggested and the six
+ * words it showed.
+ */
+export async function importContact(page: Page, text: string, name?: string, verified = false) {
+  await toIdentities(page);
+  const a = app(page);
+  await a.locator(tid(TID.fmContactImport)).click();
+  const form = a.locator(tid(TID.fmImportContactModal));
+  await form.locator("textarea").fill(text);
+  const words = form.locator(`${tid(TID.fmImportFp)} .verify-word .w`);
+  await expect(words, "the inbox at the address was read").toHaveCount(6, { timeout: 120_000 });
+  const shown = (await words.allTextContents()).join("-");
+  const alias = form.locator("#import-alias-input");
+  const suggested = await alias.inputValue();
+  if (name) await alias.fill(name);
+  if (verified) await form.locator('[data-testid="fm-verify-check"]').click();
+  await form.locator(tid(TID.fmImportSubmit)).click();
+  await expect(form).toHaveCount(0);
+  await expect(
+    a.locator(`[data-testid="contact-row"][data-alias="${name ?? suggested}"]`),
+  ).toBeVisible({ timeout: 30_000 });
+  return { suggested, words: shown };
+}
+
+export async function openIdentity(page: Page, alias: string) {
+  const a = app(page);
+  await toIdentities(page);
   await a.locator(`${tid(TID.fmIdRow)}[data-alias="${alias}"] ${tid(TID.fmIdOpen)}`).first().click();
   await a.locator(tid(TID.fmApp)).waitFor({ timeout: 30_000 });
 }
