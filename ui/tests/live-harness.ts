@@ -69,6 +69,12 @@ export async function createIdentity(page: Page, alias: string) {
   const inboxesReady = () =>
     (consoleOf.get(page) ?? []).filter((l) => l.includes("inbox v2: own inbox ready")).length;
   const readyBefore = inboxesReady();
+  // Counted too: a deleted identity of the same name has logged this before.
+  const inboxesLoaded = () =>
+    (consoleOf.get(page) ?? []).filter(
+      (l) => l.includes("own inbox state loaded") && l.includes(`\`${alias}\``),
+    ).length;
+  const loadedBefore = inboxesLoaded();
   await a.locator(tid(TID.fmIdCreate)).click();
   await a.locator('[data-testid="fm-create-alias-input"]').fill(alias);
   await a.locator('[data-testid="fm-create-submit"]').click();
@@ -77,15 +83,14 @@ export async function createIdentity(page: Page, alias: string) {
     timeout: 60_000,
   });
   // The row also shows after a failed setup, so look at the setup itself.
-  const logged = consoleOf.get(page) ?? [];
   await expect
-    .poll(
-      () => logged.some((l) => l.includes("own inbox state loaded") && l.includes(`\`${alias}\``)),
-      { message: `${alias}'s inbox for shared addresses is published`, timeout: 120_000 },
-    )
-    .toBe(true);
+    .poll(inboxesLoaded, {
+      message: `${alias}'s inbox for shared addresses is published`,
+      timeout: 120_000,
+    })
+    .toBeGreaterThan(loadedBefore);
   expect(
-    logged.filter((l) => l.includes("publishing identity") && l.includes("failed")),
+    (consoleOf.get(page) ?? []).filter((l) => l.includes("publishing identity") && l.includes("failed")),
     "setting up the identity hit no error",
   ).toEqual([]);
   // Before anyone opens it: a new user may share the address and leave.

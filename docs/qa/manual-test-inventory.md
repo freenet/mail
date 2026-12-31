@@ -133,7 +133,7 @@ re-asserts the folder state. In-session offline coverage is a separate, weaker r
 | Backup → restore round-trip (export, wipe, import, identity present) | manual | Copy the recovery key, log out / wipe node data, restore by pasting it, confirm alias + sent + drafts present |
 | Rename identity in place | auto | offline: `renames an id-row in place and surfaces the new alias` |
 | Refuses duplicate alias on rename | auto | offline: `refuses to rename to an alias that already exists` |
-| Delete identity (confirm-modal + row removed) | manual | Open IdentifiersList, click 🗑 on an id-row, type alias verbatim, click Delete identity, confirm row disappears and `Identity::get_alias()` no longer returns it. Inbox + AFT contracts remain on-chain (no on-chain delete primitive). |
+| Delete identity (confirm-modal + row removed) | auto + manual | iso state: `an identity made again under a deleted one's name shows none of its mail (#5)` covers the modal and the row. By hand: open IdentifiersList, click 🗑 on an id-row, type alias verbatim, click Delete identity, confirm row disappears and `Identity::get_alias()` no longer returns it. Inbox + AFT contracts remain on-chain (no on-chain delete primitive). |
 | Delete identity refuses without exact alias match | manual | Open delete modal, type wrong alias, expect inline error "Type the alias exactly as shown to confirm." and no row removal. |
 | Delete identity while logged in clears active id | manual | Open inbox, navigate back to IdentifiersList, delete the currently-active identity, confirm app falls back to the identifiers list and active selection is cleared. |
 | Delete + regen identity (same alias) shows no old messages (#5) | auto | iso state: `an identity made again under a deleted one's name shows none of its mail (#5)` (a new address; one inbox row and nothing in Sent, at once and after a reload) |
@@ -152,7 +152,7 @@ re-asserts the folder state. In-session offline coverage is a separate, weaker r
 | `verify_on_send` blocks unverified-contact send (toast) | manual | Enable "Require known key to send" (off by default), import a contact without ticking verify, Send → expect "Recipient is not verified" toast, no Sent row |
 | Edit / delete contact | manual | Open Contacts, click row, edit label / description, save; delete and confirm gone |
 | Self-card in Contacts (own identity) | manual | Confirm own identity surfaces in Contacts with "you" indicator (or absent — verify intended behavior) |
-| Contact import + reload + UpdateNotification stays sane (#198/#204) | auto | iso state: `sent mail stays in Sent, not Drafts, across a reload (#286, #204)` (imports, reloads, then sends; no panic and no unplaced update); v0.2.x way, iso: `contact import + reload + UpdateNotification stays sane (#204)` |
+| Contact import + reload + UpdateNotification stays sane (#198/#204) | auto | iso state: `sent mail stays in Sent, not Drafts, across a reload (#286, #204)` (imports, reloads, then sends; no panic and no unplaced update, but it does not show that a notification came); v0.2.x way, iso: `contact import + reload + UpdateNotification stays sane (#204)` |
 
 ### Inbox / message read flow
 

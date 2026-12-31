@@ -927,8 +927,9 @@ test.describe("Live node state", () => {
       await createIdentity(bobPage, bob);
       await importContact(alicePage, await shareOf(bobPage, bob), bob, true);
 
-      // #204: after a reload the page follows a contact's inbox again, and a
-      // change to that inbox (her own mail to him) must not upset it.
+      // #204: writing to a saved contact makes the page follow his inbox, so
+      // the node may tell it of the change her mail makes there. That must not
+      // upset a reloaded page. (Nothing here shows that the node did tell it.)
       await reloadSaved(alicePage);
       await openIdentity(alicePage, alice);
       await expect(await send(alicePage, bob, subject)).toHaveAttribute("data-delivered", "true");
@@ -1027,7 +1028,9 @@ test.describe("Live node state", () => {
         "data-pending-saves",
         "0",
       );
-      expect(held.length, "the delete was sent and is held").toBeGreaterThan(0);
+      await expect
+        .poll(() => held.length, { message: "the delete was sent and is held" })
+        .toBeGreaterThan(0);
       expect(await b.getByText("Deleted", { exact: true }).count(), "not reported yet").toBe(0);
       holding = false;
       for (const pass of held.splice(0)) pass();
@@ -1125,8 +1128,15 @@ test.describe("Live node state", () => {
         await expect(a.locator(tid(TID.fmSentCard)), `${when}: nothing sent`).toHaveCount(0);
       };
       await showsOnlyItsOwn("at once");
+      await openFolder(page, "inbox");
+      await openMessage(page, after);
       await reloadSaved(page);
       await openIdentity(page, again);
+      // The read marks load together with Sent, which is empty until then.
+      await sees(page, after);
+      await expect(listed(page, after), "what is kept has loaded").not.toHaveClass(/\bunread\b/, {
+        timeout: 30_000,
+      });
       await showsOnlyItsOwn("after a reload");
     } finally {
       await ctx.close().catch(() => {});

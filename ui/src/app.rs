@@ -2676,7 +2676,7 @@ mod thread_grouping_tests {
     /// relabels and import paths.
     ///
     /// This pins the load-bearing claim. The full UI reply round-trip is
-    /// covered by the deferred iso test tracked in #291.
+    /// covered by the renamed-sender test in `live-state.spec.ts`.
     #[test]
     fn reply_prefill_resolves_to_local_label_by_vk_289() {
         use crate::app::address_book::{self, Contact};
