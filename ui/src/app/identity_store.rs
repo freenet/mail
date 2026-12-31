@@ -1279,6 +1279,7 @@ mod tests {
         let new =
             read(block_on(initial_inbox_state(&identity, identity.required_tier, 1)).unwrap());
         assert_eq!(placeholder.settings.minimum_tier, Tier::Min1);
+        assert_eq!(placeholder.last_update, chrono::DateTime::UNIX_EPOCH);
         assert!(placeholder.last_update < new.last_update);
     }
 

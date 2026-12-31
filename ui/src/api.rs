@@ -1255,8 +1255,8 @@ mod inbox_management {
         Ok(())
     }
 
-    /// PUT `identity`'s inbox with `state`, its initial state as the mail
-    /// delegate signed it (`identity_store::initial_inbox_state`).
+    /// PUT `identity`'s inbox with `state`, an empty one as the mail delegate
+    /// signed it (`identity_store::{initial_inbox_state, placeholder_inbox_state}`).
     pub(super) async fn create_contract(
         client: &mut WebApiRequestClient,
         identity: &crate::app::Identity,

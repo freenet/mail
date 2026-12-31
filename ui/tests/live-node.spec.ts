@@ -8,6 +8,7 @@ import {
   type TestInfo,
 } from "@playwright/test";
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { APP_NAME } from "./app-name";
@@ -2847,11 +2848,25 @@ test.describe("Live node E2E", () => {
 
       // A restored identity that has no inbox anywhere gets one.
       const none = `none${run}`;
+      // With new keys each time: a repeat must not find the last run's inbox.
+      const backupFile = JSON.parse(
+        fs.readFileSync(
+          path.join(__dirname, "../src/app/testdata/identity-backup-v2.json"),
+          "utf8",
+        ),
+      );
+      for (const seed of ["ml_dsa_seed", "ml_kem_seed"]) {
+        backupFile.keys[seed] = [...randomBytes(backupFile.keys[seed].length)];
+      }
       await newPage.goto(PEER_BASE_URL);
       await newApp.locator('[data-testid="fm-id-restore"]').click({ timeout: 90_000 });
       await newApp
         .locator('[data-testid="fm-restore-file"]')
-        .setInputFiles(path.join(__dirname, "../src/app/testdata/identity-backup-v2.json"));
+        .setInputFiles({
+          name: "backup.json",
+          mimeType: "application/json",
+          buffer: Buffer.from(JSON.stringify(backupFile)),
+        });
       await newApp.locator('[data-testid="fm-restore-alias"]').fill(none);
       await newApp.locator('[data-testid="fm-restore-submit"]').click();
       await expect

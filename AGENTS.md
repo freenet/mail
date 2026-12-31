@@ -799,17 +799,16 @@ and nothing is written back (writing defaults would wipe a pending
 marker).
 
 While a migration is under way the current key is not found, and the #288
-self-heal PUTs an empty inbox there. `initial_inbox_state` dates it just after
-the epoch (`inbox::initial_state_time`), so its settings lose to the migrated
-ones in whichever order the two arrive. Never sign an initial state with the
-current time. The date does not help the messages: the contract checks incoming
-messages against the settings it already holds, so an empty inbox stored first
-can make it refuse the whole older one. The self-heal therefore publishes the
-lowest tier (`inbox::PLACEHOLDER_TIER`), which refuses no tier, dated at the
-epoch itself, so it also loses to an inbox whose owner never changed the
-settings (`identity_store::placeholder_inbox_state`). A message from a
-verified sender without a token is still refused, and a migration's marker then
-stays set.
+self-heal PUTs an empty inbox there. `identity_store::placeholder_inbox_state`
+dates it at the epoch, so its settings lose to the migrated ones in whichever
+order the two arrive, and also to those of a new identity's inbox, which
+`initial_inbox_state` dates just after the epoch (`inbox::initial_state_time`).
+Never sign either with the current time. The date does not help the messages:
+the contract checks incoming messages against the settings it already holds, so
+an empty inbox stored first can make it refuse the whole older one. The
+self-heal therefore publishes the lowest tier (`inbox::PLACEHOLDER_TIER`), which
+refuses no tier. A message from a verified sender without a token is still
+refused, and a migration's marker then stays set.
 
 **Restoring an identity** (`identity_store::restore`) publishes no inbox: it
 looks for the old one, which may hold mail, and only a NotFound leads to an
