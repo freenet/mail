@@ -260,22 +260,21 @@ jobs:
       - name: Build contract and delegate WASM reproducibly
         run: bash scripts/check-wasm-builds.sh
 
-      # The mail delegate is the next generation, still changing until the
-      # v0.3.0 release freezes it. Its committed candidate WASM is what the
-      # UI will embed and its bytes are its key, so it must be exactly what
-      # the reviewed source builds.
-      - name: Verify the mail-delegate candidate is the source's build
-        run: bash scripts/check-delegate-candidate.sh
+      # The mail delegate is frozen: its bytes are its key. It must stay exactly
+      # what the reviewed source builds, so a source change that would need a
+      # new generation, and a migration, fails here.
+      - name: Verify the frozen mail delegate is the source's build
+        run: bash scripts/check-delegate-frozen.sh
 
       # Inbox v2's merge rules cannot be patched after publish, so the bytes
       # reviewed must be the bytes shipped. Its imports are checked against
       # the same host set: a contract importing anything else fails to
       # instantiate on every node.
-      - name: Verify the inbox v2 candidate is the source's build
-        run: bash scripts/check-inbox-candidate.sh
+      - name: Verify the frozen inbox v2 is the source's build
+        run: bash scripts/check-inbox-frozen.sh
 
-      - name: The inbox v2 candidate imports only the host's functions
-        run: bash scripts/check-delegate-imports.sh published-contract/candidate/inbox_v2
+      - name: The frozen inbox v2 imports only the host's functions
+        run: bash scripts/check-delegate-imports.sh published-contract/wasm/v2/inbox_v2
 
       # vectors.py, the inbox v2 byte layouts' second implementation, needs
       # cbor2 and b3sum. Pinned, and isolated in a venv.
@@ -301,7 +300,7 @@ jobs:
           cargo test --locked --manifest-path contracts/inbox-v2/Cargo.toml \
             --features plausible-mutants --test metadata_disclosure --test plausible_mutants
 
-      # Reads the committed candidate, which the step above proves is the
+      # Reads the frozen delegate, which a step above proves is the
       # source's build. A failure here means a node could not instantiate the
       # delegate. It is a step of this required job, not a job of its own,
       # so it blocks without a new required check.
@@ -322,20 +321,20 @@ jobs:
       - name: Every guard's mutation still applies
         run: bash scripts/check-guards-fail.sh --anchors
 
-      - name: Upload the rebuilt mail-delegate candidate
+      - name: Upload the rebuilt mail delegate
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: mail-delegate-candidate-${{ github.sha }}
-          path: target/delegate-candidate-rebuilt/
+          name: mail-delegate-rebuilt-${{ github.sha }}
+          path: target/delegate-rebuilt/
           if-no-files-found: ignore
 
-      - name: Upload the rebuilt inbox v2 candidate
+      - name: Upload the rebuilt inbox v2
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: inbox-v2-candidate-${{ github.sha }}
-          path: target/inbox-candidate-rebuilt/
+          name: inbox-v2-rebuilt-${{ github.sha }}
+          path: target/inbox-rebuilt/
           if-no-files-found: ignore
 
       # Issue #206 (closes the Phase 1 informational gate). The container

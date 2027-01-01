@@ -20,7 +20,7 @@ args = ["clean"]
 #
 # These rebuild contract/delegate WASM from source into each crate's build/
 # dir. Nothing the UI embeds or publishes comes from them: the shipped bytes
-# are frozen under published-contract/wasm/v1/ (see published-contract/README.md),
+# are frozen under published-contract/wasm/ (see published-contract/README.md),
 # because a rebuild embeds build-machine paths and so changes the keys.
 # A deliberate new generation is built with scripts/build-wasm.sh, which
 # remaps those paths, and committed under a new published-contract/wasm/vN/.
@@ -205,7 +205,7 @@ cargo run --quiet -p web-container-sign -- generate --output "$KEY_FILE"
 '''
 
 [tasks.build-contracts]
-description = "Rebuild all contracts/delegates from source into their build/ dirs (the UI embeds the frozen published-contract/wasm/v1/ copies, not these)"
+description = "Rebuild all contracts/delegates from source into their build/ dirs (the UI embeds the frozen published-contract/wasm/ copies, not these)"
 dependencies = [
     "build-inbox-contract",
     "build-token-allocation-record",
@@ -513,7 +513,7 @@ dependencies = ["check-container-byte-equal"]
 dependencies = ["update-container-state-test"]
 
 [tasks.build-ui]
-description = "Build the Dioxus UI (embeds the frozen published-contract/wasm/v1/ artifacts)"
+description = "Build the Dioxus UI (embeds the frozen published-contract/wasm/ artifacts)"
 script_runner = "bash"
 script = '''
 set -euo pipefail
@@ -1077,9 +1077,15 @@ script = '''
 description = "Real-node E2E: wipe iso nodes → publish → run live-node spec → tear down (set FREENET_E2E_KEEP=1 to leave nodes up)"
 script_runner = "bash"
 # The build sends the v0.2.x way (`v1-transition`), whose tokens, tiers and
-# inboxes the spec covers; build-ui reads FREENET_UI_FEATURES.
+# inboxes the spec covers; build-ui reads FREENET_UI_FEATURES. A frozen delegate
+# refuses that way, so with one embedded this stops before the long build.
 script = '''
 set -euo pipefail
+if ! grep -q 'published-contract/candidate/mail_delegate"' ui/src/mail_delegate/node.rs; then
+    echo "error: the UI embeds a frozen mail delegate, which refuses the v0.2.x way these tests send." >&2
+    echo "       Run \`cargo make test-e2e-inbox-v2\` or \`cargo make test-e2e-background\` instead." >&2
+    exit 1
+fi
 FREENET_UI_FEATURES=v1-transition exec cargo make test-e2e-real-node-run
 '''
 

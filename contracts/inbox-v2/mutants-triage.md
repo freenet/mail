@@ -71,7 +71,7 @@ function returns, or one that cannot fail faster than a hang.
   never ends, so the test run hangs and cargo-mutants stops it at its timeout.
   A test cannot fail sooner than a hang. They are detected, and a rewrite that
   would make them fail fast (`truncate`-style trimming) would change the
-  candidate's bytes, which this change leaves alone.
+  frozen contract's bytes, which needs a new generation.
 
 ## What the first runs found, and what changed
 

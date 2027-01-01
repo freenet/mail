@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Run `fdev verify-merge` (core's own merge-law verifier) on the inbox v2
-# candidate, over states the crate's generator writes, and count its verdicts.
+# Run `fdev verify-merge` (core's own merge-law verifier) on the frozen
+# inbox v2 contract, over states the crate's generator writes, and count its verdicts.
 #
 # A verdict is explicit when the verifier says a case held or was violated.
 # Inconclusive is not a pass: this fails unless every case held, and it fails if
 # the verifier ran fewer cases than asked for, saw fewer states than it was
 # given, or does not know the subcommand (an fdev older than the laws).
 #
-# The candidate (published-contract/candidate/inbox_v2) is what `fdev build`
+# The contract (published-contract/wasm/v2/inbox_v2) is what `fdev build`
 # writes: a 40-byte header, then the WASM. The verifier wants the WASM alone.
 #
 # Usage: scripts/check-fdev-verify-merge.sh [--cases N] [--corpus DIR] [--wasm FILE]
 #   --corpus  a directory holding params.bin and state-*.bin, instead of
 #             generating one (the guard in check-guards-fail.sh uses it)
-#   --wasm    a candidate-format file to check, instead of the committed one
+#   --wasm    a file in that format to check, instead of the frozen one
 # Environment: FDEV names the binary (default: fdev on PATH).
 # Exit status: 0 = every case held, 1 = anything else.
 
@@ -23,12 +23,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 FDEV="${FDEV:-fdev}"
 CASES=200
 CORPUS=""
-CANDIDATE="$ROOT/published-contract/candidate/inbox_v2"
+CONTRACT="$ROOT/published-contract/wasm/v2/inbox_v2"
 while [ $# -gt 0 ]; do
     case "$1" in
         --cases) CASES="$2"; shift ;;
         --corpus) CORPUS="$2"; shift ;;
-        --wasm) CANDIDATE="$2"; shift ;;
+        --wasm) CONTRACT="$2"; shift ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
@@ -44,11 +44,11 @@ if ! "$FDEV" verify-merge --help > /dev/null 2>&1; then
 fi
 
 # The header is 40 bytes; the WASM magic must follow it.
-if [ "$(tail -c +41 "$CANDIDATE" | head -c 4 | od -An -tx1 | tr -d ' \n')" != "0061736d" ]; then
-    echo "FAIL: $CANDIDATE is not a 40-byte header and a WASM module." >&2
+if [ "$(tail -c +41 "$CONTRACT" | head -c 4 | od -An -tx1 | tr -d ' \n')" != "0061736d" ]; then
+    echo "FAIL: $CONTRACT is not a 40-byte header and a WASM module." >&2
     exit 1
 fi
-tail -c +41 "$CANDIDATE" > "$WORK/inbox_v2.wasm"
+tail -c +41 "$CONTRACT" > "$WORK/inbox_v2.wasm"
 
 if [ -z "$CORPUS" ]; then
     CORPUS="$WORK/corpus"

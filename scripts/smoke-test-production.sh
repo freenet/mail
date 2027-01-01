@@ -32,7 +32,7 @@
 # and wait through PQ keygen + contract-put propagation. That's what
 # `cargo make test-e2e-inbox-v2` does.
 #
-# The manual 9-step checklist in AGENTS.md §"End-to-end testing" is
+# The manual checklist in AGENTS.md §"End-to-end testing" is
 # the human-driven equivalent of that and is still the
 # canonical acceptance gate for a real release.
 

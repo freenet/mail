@@ -165,9 +165,9 @@ jobs:
           getent hosts api.github.com
 
       - name: Run real-node E2E, the v0.2.x way
-        # test-e2e-real-node sends the v0.2.x way, which only the candidate
-        # delegate allows. Once the UI embeds a release's frozen delegate, this
-        # does nothing, and the steps below run what release.sh runs.
+        # test-e2e-real-node sends the v0.2.x way, which only an unfrozen
+        # candidate delegate allows. While the UI embeds a release's frozen
+        # delegate, this does nothing, and the steps below run what release.sh runs.
         run: |
           if grep -q 'published-contract/candidate/mail_delegate"' ui/src/mail_delegate/node.rs; then
             cargo make test-e2e-real-node

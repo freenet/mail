@@ -1,6 +1,8 @@
 [package]
 name = "freenet-mail-protocol"
-version.workspace = true
+# Not the workspace version: the frozen mail delegate is built from this crate,
+# and its bytes, which are its key, depend on the version.
+version = "0.2.7"
 edition.workspace = true
 license.workspace = true
 publish = false

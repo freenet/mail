@@ -85,6 +85,14 @@ else
     fail "the v0.2.x send marker is not chosen by the feature and logged under it"
 fi
 
+DELEGATE=$(sed -n 's/^DELEGATE_MARKER="\(.*\)"$/\1/p' "$CHECK")
+if [ -n "$DELEGATE" ] \
+    && grep -q -F "pub const V1_TRANSITION_MARKER: &str = \"$DELEGATE\";" "$ROOT/delegates/mail-delegate/src/handlers.rs"; then
+    pass "the delegate marker is the one its v1-transition build carries"
+else
+    fail "the delegate marker is not the one its v1-transition build carries"
+fi
+
 mkdir -p "$TMP/with/wasm" "$TMP/without/wasm" "$TMP/none"
 printf 'bytes %s bytes' "$MARKER" > "$TMP/with/wasm/app_bg.wasm"
 printf 'bytes only' > "$TMP/without/wasm/app_bg.wasm"
@@ -118,6 +126,11 @@ printf 'bytes %s bytes' "$V1_SEND" > "$TMP/v1-send/wasm/app_bg.wasm"
 printf 'bytes %s %s bytes' "$MARKER" "$V1_SEND" > "$TMP/v1-send-scrub/wasm/app_bg.wasm"
 check "a production build that sends the v0.2.x way is refused" 1 --dir "$TMP/v1-send-scrub"
 check "a test publish takes a build that sends the v0.2.x way" 0 --absent --dir "$TMP/v1-send"
+mkdir -p "$TMP/delegate/wasm" "$TMP/delegate-scrub/wasm"
+printf 'bytes %s bytes' "$DELEGATE" > "$TMP/delegate/wasm/app_bg.wasm"
+printf 'bytes %s %s bytes' "$MARKER" "$DELEGATE" > "$TMP/delegate-scrub/wasm/app_bg.wasm"
+check "a production build whose delegate has v1-transition is refused" 1 --dir "$TMP/delegate-scrub"
+check "a test publish takes a build whose delegate has v1-transition" 0 --absent --dir "$TMP/delegate"
 check "a test publish refuses a build with the marker" 1 --absent --dir "$TMP/with"
 check "a test publish takes a build without it" 0 --absent --dir "$TMP/without"
 check "a test publish refuses a directory with no WASM" 1 --absent --dir "$TMP/none"

@@ -166,14 +166,14 @@ fn blind_key(env: &mut MemEnv, key: String) {
     env.faults = Some(faults);
 }
 
-/// The manifest the published candidate actually carries, as the node reads
+/// The manifest the frozen delegate actually carries, as the node reads
 /// it. It reads the committed WASM, so a manifest that was changed and not
-/// rebuilt fails here as well as in `check-delegate-candidate.sh`.
+/// rebuilt fails here as well as in `check-delegate-frozen.sh`.
 #[test]
 fn the_built_delegate_declares_its_lifecycle_capability_and_wake_ups() {
     let wasm = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../published-contract/candidate/mail_delegate"
+        "/../../published-contract/wasm/v2/mail_delegate"
     ))
     .unwrap();
     // fdev's wrapper comes first: a version, a hash and a length.

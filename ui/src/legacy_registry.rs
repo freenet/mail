@@ -140,7 +140,7 @@ mod tests {
         assert!(!LEGACY_INBOX_CODE_HASHES.contains(&inbox));
 
         let mail = b58(include_str!(
-            "../../published-contract/candidate/mail_delegate_code_hash"
+            "../../published-contract/wasm/v2/mail_delegate_code_hash"
         ));
         for (_, code_hash) in LEGACY_IDENTITY_DELEGATES
             .iter()
