@@ -2676,7 +2676,7 @@ mod thread_grouping_tests {
     /// relabels and import paths.
     ///
     /// This pins the load-bearing claim. The full UI reply round-trip is
-    /// covered by the deferred iso test tracked in #291.
+    /// covered by the renamed-sender test in `live-state.spec.ts`.
     #[test]
     fn reply_prefill_resolves_to_local_label_by_vk_289() {
         use crate::app::address_book::{self, Contact};
@@ -3741,12 +3741,9 @@ fn MessageList() -> Element {
 
     {
         let current_active_id: UserId = user.read().active_id.unwrap();
-        let all_data = inbox_data.snapshot();
-        if let Some((current_model, id)) = all_data.iter().find_map(|ib| {
-            crate::log::debug!("trying to get identity for {key}", key = &ib.borrow().key);
-            let id = crate::inbox::InboxModel::contract_identity(&ib.borrow().key).unwrap();
-            (id.id == current_active_id).then_some((ib, id))
-        }) {
+        // By owner: a deleted identity's inbox stays in the list with none.
+        let current_model = pick_inbox(&inbox_data.snapshot(), current_active_id, inbox_owner);
+        if let (Some(current_model), Some(id)) = (current_model, user.read().logged_id()) {
             let inbox = inbox.read();
             let mut emails = inbox.messages.borrow_mut();
             let alias = id.alias.to_string();
@@ -5389,7 +5386,7 @@ fn archive_message(
         };
         crate::local_state::local_archive_message(alias, id, archived.clone());
         let (a, undo) = (alias.to_string(), alias.to_string());
-        let _task = dioxus_core::spawn_forever(async move {
+        crate::pending_saves::spawn_save(async move {
             let store = crate::local_state::archive_message(a, id, archived);
             let (level, text) = match crate::v2::owner::archive_row(id, store).await {
                 Ok(()) => (crate::toast::ToastLevel::Success, CONFIRM_ARCHIVE.done),
@@ -5482,7 +5479,7 @@ fn delete_v2_message(alias: &str, id: u64) {
         crate::local_state::local_delete_message(alias, id);
     }
     let alias = alias.to_string();
-    let _task = dioxus_core::spawn_forever(async move {
+    crate::pending_saves::spawn_save(async move {
         let (level, text) = match crate::v2::owner::delete_row(alias, id).await {
             Ok(()) => (crate::toast::ToastLevel::Success, CONFIRM_DELETE.done),
             Err(e) => {
@@ -5604,7 +5601,7 @@ fn confirm_then_remove<R: std::future::Future<Output = ()> + 'static>(
     use crate::toast::{ToastLevel, dismiss_toast_in, push_sticky_toast_to, push_toast_to};
     let toasts = use_context::<crate::toast::ToastQueue>();
     let pending = push_sticky_toast_to(toasts, say.pending, ToastLevel::Info);
-    let _task = dioxus_core::spawn_forever(async move {
+    crate::pending_saves::spawn_save(async move {
         let outcome = store_then(write, then).await;
         dismiss_toast_in(toasts, pending);
         match outcome {
@@ -5643,7 +5640,7 @@ fn confirm_when_stored(
     use crate::toast::{ToastLevel, dismiss_toast_in, push_sticky_toast_to, push_toast_to};
     let toasts = use_context::<crate::toast::ToastQueue>();
     let pending = push_sticky_toast_to(toasts, say.pending, ToastLevel::Info);
-    let _task = dioxus_core::spawn_forever(async move {
+    crate::pending_saves::spawn_save(async move {
         // The delegate acknowledges each write itself, and a call it never
         // answers ends as `Unknown` (never assumed either way). The write is
         // never raced against a timer: dropping it midway would leave a
@@ -6258,7 +6255,7 @@ fn ComposeSheet() -> Element {
             // the DeleteDraft delegate write on unmount, leaving the draft
             // persisted on the node — it then reappears (and the sent message
             // re-derives as a Draft) after reload (#286).
-            let _task = dioxus_core::spawn_forever(async move {
+            crate::pending_saves::spawn_save(async move {
                 if let Err(e) = crate::local_state::delete_draft(alias, id).await {
                     crate::log::local_state_failure("delete draft", e);
                 }
@@ -8143,6 +8140,79 @@ mod autosave_state_tests {
         assert_eq!(autosave_state(3, 2, 3), "failed");
         assert_eq!(autosave_state(4, 2, 3), "pending");
         assert_eq!(autosave_state(4, 4, 3), "saved");
+    }
+}
+
+#[cfg(test)]
+mod detached_save_tests {
+    use dioxus::prelude::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static COUNTED: RefCell<Vec<(&'static str, u32)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// How many saves `start` added to the pending ones by the time it returns.
+    fn count(what: &'static str, start: impl FnOnce()) {
+        let before = crate::pending_saves::pending();
+        start();
+        let added = crate::pending_saves::pending() - before;
+        COUNTED.with(|c| c.borrow_mut().push((what, added)));
+    }
+
+    /// A read mark, a delete and an archive each read from the node before they
+    /// write. They count as pending from the click, not from that write: a
+    /// reload in between lost the change with no warning.
+    #[test]
+    fn a_save_in_a_detached_task_is_counted_from_when_it_starts() {
+        fn app() -> Element {
+            use_context_provider(|| crate::toast::ToastQueue::new(Vec::new()));
+            count("v2 delete", || super::delete_v2_message("", u64::MAX));
+            #[cfg(feature = "use-node")]
+            {
+                let kept = freenet_mail_wire_v1::local_state::KeptMessage {
+                    from: "bob".into(),
+                    title: "hi".into(),
+                    content: "hi".into(),
+                    kept_at: 0,
+                    sent_at: None,
+                    sender_vk: Vec::new(),
+                    signature_valid: false,
+                };
+                count("read mark", || {
+                    crate::local_state::persist_read("counted-read", 1, kept, "test");
+                });
+                count("confirmed", || {
+                    super::confirm_when_stored(
+                        "test",
+                        std::future::pending(),
+                        &super::CONFIRM_DELETE,
+                    );
+                });
+                count("confirmed, then removed", || {
+                    super::confirm_then_remove(
+                        "test",
+                        std::future::pending(),
+                        &super::CONFIRM_ARCHIVE,
+                        || std::future::ready(()),
+                        || (),
+                    );
+                });
+            }
+            rsx! {}
+        }
+        let before = crate::pending_saves::pending();
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let counted = COUNTED.with(|c| c.borrow().clone());
+        assert!(!counted.is_empty());
+        assert!(counted.iter().all(|(_, added)| *added == 1), "{counted:?}");
+        drop(dom);
+        assert_eq!(
+            crate::pending_saves::pending(),
+            before,
+            "released when the tasks end"
+        );
     }
 }
 

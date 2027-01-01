@@ -64,12 +64,24 @@ export async function open(ctx: BrowserContext, url: string): Promise<Page> {
   return page;
 }
 
+/**
+ * The hub's buttons and rows show once the mail delegate has answered. After a
+ * load on a busy machine that takes longer than a click waits by default.
+ */
+export const HUB_LOAD_MS = 60_000;
+
 export async function createIdentity(page: Page, alias: string) {
   const a = app(page);
   const inboxesReady = () =>
     (consoleOf.get(page) ?? []).filter((l) => l.includes("inbox v2: own inbox ready")).length;
   const readyBefore = inboxesReady();
-  await a.locator(tid(TID.fmIdCreate)).click();
+  // Counted too: a deleted identity of the same name has logged this before.
+  const inboxesLoaded = () =>
+    (consoleOf.get(page) ?? []).filter(
+      (l) => l.includes("own inbox state loaded") && l.includes(`\`${alias}\``),
+    ).length;
+  const loadedBefore = inboxesLoaded();
+  await a.locator(tid(TID.fmIdCreate)).click({ timeout: HUB_LOAD_MS });
   await a.locator('[data-testid="fm-create-alias-input"]').fill(alias);
   await a.locator('[data-testid="fm-create-submit"]').click();
   await a.locator('[data-testid="fm-create-confirm"]').click();
@@ -77,15 +89,14 @@ export async function createIdentity(page: Page, alias: string) {
     timeout: 60_000,
   });
   // The row also shows after a failed setup, so look at the setup itself.
-  const logged = consoleOf.get(page) ?? [];
   await expect
-    .poll(
-      () => logged.some((l) => l.includes("own inbox state loaded") && l.includes(`\`${alias}\``)),
-      { message: `${alias}'s inbox for shared addresses is published`, timeout: 120_000 },
-    )
-    .toBe(true);
+    .poll(inboxesLoaded, {
+      message: `${alias}'s inbox for shared addresses is published`,
+      timeout: 120_000,
+    })
+    .toBeGreaterThan(loadedBefore);
   expect(
-    logged.filter((l) => l.includes("publishing identity") && l.includes("failed")),
+    (consoleOf.get(page) ?? []).filter((l) => l.includes("publishing identity") && l.includes("failed")),
     "setting up the identity hit no error",
   ).toEqual([]);
   // Before anyone opens it: a new user may share the address and leave.
@@ -95,7 +106,7 @@ export async function createIdentity(page: Page, alias: string) {
 }
 
 /** Back to the list of identities. */
-async function toIdentities(page: Page) {
+export async function toIdentities(page: Page) {
   const a = app(page);
   if (await a.locator(tid(TID.fmApp)).isVisible().catch(() => false)) {
     const burger = a.locator(tid(TID.fmHamburger));
@@ -153,7 +164,10 @@ export async function importContact(page: Page, text: string, name?: string, ver
 export async function openIdentity(page: Page, alias: string) {
   const a = app(page);
   await toIdentities(page);
-  await a.locator(`${tid(TID.fmIdRow)}[data-alias="${alias}"] ${tid(TID.fmIdOpen)}`).first().click();
+  await a
+    .locator(`${tid(TID.fmIdRow)}[data-alias="${alias}"] ${tid(TID.fmIdOpen)}`)
+    .first()
+    .click({ timeout: HUB_LOAD_MS });
   await a.locator(tid(TID.fmApp)).waitFor({ timeout: 30_000 });
 }
 
@@ -217,6 +231,70 @@ export async function clickSend(page: Page): Promise<Locator> {
 export async function send(page: Page, to: string, subject: string): Promise<Locator> {
   await compose(page, to, subject);
   return clickSend(page);
+}
+
+/**
+ * `subject` waits in the new-contacts queue; accept its sender. A sender who
+ * is not a contact yet is saved as `name`, or under the name the form suggests.
+ */
+export async function accepts(page: Page, subject: string, contact = false, name?: string) {
+  await settings(page);
+  const a = app(page);
+  const row = a.locator(`${tid(TID.fmV2QueueRow)}[data-title="${subject}"]`);
+  await expect(row, `${subject} is in the new-contacts queue`).toBeVisible({ timeout: 180_000 });
+  await row.locator(tid(TID.fmV2QueueAccept)).click();
+  if (!contact) {
+    if (name) await row.locator(tid(TID.fmV2QueuePetname)).fill(name);
+    await row.locator(tid(TID.fmV2QueueConfirm)).click();
+  }
+  await expect(row).toHaveCount(0, { timeout: 240_000 });
+  await expect(a.locator(tid(TID.fmV2Queue))).toContainText("Accepted");
+  await closeSettings(page);
+}
+
+/** The row of `subject` in the open folder's list. */
+export const listed = (page: Page, subject: string): Locator =>
+  app(page).locator(`${tid(TID.fmList)} article`, { hasText: subject });
+
+export async function sees(page: Page, subject: string) {
+  await expect(listed(page, subject), `${subject} is in the inbox`).toBeVisible({
+    timeout: 180_000,
+  });
+}
+
+/** Open `subject` from the list; its row in the open conversation. */
+export async function openMessage(page: Page, subject: string): Promise<Locator> {
+  await listed(page, subject).click();
+  const row = app(page)
+    .locator(tid(TID.fmThreadContainer))
+    .locator(tid(TID.fmThreadRow), { hasText: subject })
+    .first();
+  await row.waitFor({ timeout: 10_000 });
+  return row;
+}
+
+export async function openFolder(page: Page, folder: "inbox" | "sent" | "drafts" | "archive") {
+  const button = app(page).locator(`[data-testid="fm-folder-${folder}"]`);
+  await button.click();
+  await expect(button).toHaveClass(/\bactive\b/);
+}
+
+/** Wait until the page says that the node has answered every save. */
+export async function saved(page: Page) {
+  await expect(app(page).locator("html"), "no save is in flight").toHaveAttribute(
+    "data-pending-saves",
+    "0",
+    { timeout: 30_000 },
+  );
+}
+
+/** Reload once every save is answered. */
+export async function reloadSaved(page: Page) {
+  await saved(page);
+  await page.reload();
+  await expect(app(page).locator(".brand-name").first()).toContainText(APP_NAME, {
+    timeout: 60_000,
+  });
 }
 
 type Evidence = {
