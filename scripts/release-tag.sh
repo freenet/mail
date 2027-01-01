@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Tag a freenet-email release and push the tag.
 #
-# scripts/release.sh publishes, then opens the published-contract/ snapshot
-# PR (release/v<version>). main only takes squash merges, so the snapshot
-# lands under a new SHA. Once that PR has merged, run this: it finds the
+# With --sha <commit> it tags that commit. release.sh always does this, with
+# the commit it built from, since a release changes nothing in the repo. It
+# checks that the commit is on origin/main and that fdev derives the
+# committed contract id.
+#
+# Without --sha it does what releases up to v0.2.7 needed, when each one
+# merged a published-contract/ snapshot PR (release/v<version>): it finds the
 # `chore(release): v<version> ...` commit on origin/main and tags exactly
 # that commit, so it cannot tag a later commit or an unmerged state.
 #
@@ -14,11 +18,6 @@
 # id from the merged wasm + parameters (fdev) and requires it to match both
 # contract-id.txt and the "Contract ID:" recorded at publish time; a missing
 # record is likewise overridable only with --allow-base-drift.
-#
-# With --sha <commit> it tags that commit directly (release.sh uses this
-# when the release produced no snapshot change). That skips the snapshot
-# checks above, which only apply to a snapshot commit; the fdev id check
-# still runs.
 #
 # Usage:
 #     scripts/release-tag.sh 0.2.7

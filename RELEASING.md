@@ -128,7 +128,7 @@ git push
 `scripts/release.sh` now preflight-checks that the workspace version
 matches its argument and aborts otherwise.
 
-### 5. GNU tar, fdev, dioxus-cli, cargo-make
+### 5. GNU tar, fdev, dioxus-cli, cargo-make, Node.js
 
 All preflight-checked by `scripts/release.sh`. On macOS:
 
@@ -140,6 +140,11 @@ cargo binstall cargo-make
 ```
 
 On Linux, tar is already GNU tar; install the rest the same way.
+
+The real-node tests and the smoke test run Playwright through `npx`, so Node.js
+must be on the `PATH` of the shell that runs the release (an `nvm` install often
+is not, outside an interactive shell). Set Playwright up once with
+`cargo make test-ui-playwright-setup`.
 
 ## The release
 
@@ -205,7 +210,8 @@ scripts/smoke-test-production.sh http://some-peer.example:7509/v1/contract/web/<
 
 `smoke-test-production.sh` runs
 `ui/tests/production-liveness.spec.ts` against the deployed webapp
-across all five browser profiles. The spec is intentionally minimal:
+in two Chromium profiles, desktop and mobile. Firefox and Safari are not
+covered, so open the app in them by hand. The spec is intentionally minimal:
 
 - The gateway serves the webapp
 - The WASM bundle loads

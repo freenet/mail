@@ -17,7 +17,7 @@
 #
 #   • Proves the publish pipeline didn't corrupt bytes (gateway serves
 #     the webapp, WASM loads, Dioxus mounts, login screen renders).
-#   • Runs in ~15s across all five browser profiles.
+#   • Runs in seconds, in two Chromium profiles (desktop and mobile).
 #
 # What it explicitly does NOT cover:
 #

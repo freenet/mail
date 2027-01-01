@@ -23,9 +23,9 @@
 # id, updates the container contract's pointer, and tags the commit it
 # built from.
 #
-# The script is idempotent up to the publish: re-running after a failed
-# build or publish re-runs it and prompts again. Once the publish has
-# succeeded, do NOT re-run it; follow the recovery steps it prints.
+# Re-running after a failure is safe until the tag is pushed, even if the
+# publish succeeded: a re-run signs a newer version, which replaces the
+# earlier one. To finish by hand instead, follow the steps it prints.
 
 set -euo pipefail
 
@@ -166,6 +166,10 @@ echo "  ✓ production key at $KEY_FILE"
 command -v fdev >/dev/null || die "fdev not in PATH (cargo install fdev)"
 command -v dx >/dev/null || die "dx (dioxus-cli) not in PATH"
 command -v cargo-make >/dev/null || die "cargo-make not in PATH"
+# Without this the run fails only after the builds and the unit tests.
+if [ "${FREENET_RELEASE_E2E:-1}" = "1" ]; then
+    command -v npx >/dev/null || die "npx not in PATH (Node.js; the real-node tests run Playwright with it)"
+fi
 
 # fdev must support the --as-state flag for container pointer flips.
 # Older builds silently wrap the file as `UpdateData::Delta` and the
@@ -366,12 +370,12 @@ echo "Next steps:"
 echo "  1. Wait ~30s for the webapp and container updates to propagate"
 echo "  2. Smoke-test against the webapp id:"
 echo "       scripts/smoke-test-production.sh \\"
-echo "         http://<gw>:<port>/contract/web/$CONTRACT_ID/"
+echo "         http://<gw>:<port>/v1/contract/web/$CONTRACT_ID/"
 if [ -f published-contract/container-id.txt ]; then
     FACADE_ID_FOR_NOTES=$(cat published-contract/container-id.txt | tr -d '[:space:]')
     echo "  3. Smoke-test against the STABLE container URL (issue #200):"
     echo "       scripts/smoke-test-production.sh \\"
-    echo "         http://<gw>:<port>/contract/web/$FACADE_ID_FOR_NOTES/"
+    echo "         http://<gw>:<port>/v1/contract/web/$FACADE_ID_FOR_NOTES/"
     echo "     The container URL is what users bookmark and what stays stable"
     echo "     across releases."
     echo "  4. Post the smoke-test result as a comment on issue #9"
