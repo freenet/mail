@@ -127,7 +127,7 @@ see "Recovery" below), verify the deploy actually works:
 ```bash
 # 1. Smoke test the new webapp.
 scripts/smoke-test-production.sh
-# Runs ui/tests/production-liveness.spec.ts across 5 browser profiles.
+# Runs ui/tests/production-liveness.spec.ts in two Chromium profiles.
 # Asserts: gateway serves the webapp, WASM loads, Dioxus mounts,
 # "Create new identity" link renders. Does NOT exercise identity
 # creation / messaging — that needs the manual checklist in AGENTS.md.

@@ -3,7 +3,8 @@
 ## Overview
 
 Decentralized email application built on Freenet. Uses Dioxus for the web UI,
-WASM contracts for inbox storage, and Anti-Flood Tokens (AFT) for rate limiting.
+WASM contracts for inbox storage, and passes with a new-contacts queue to limit
+unwanted mail (v0.2.x used Anti-Flood Tokens, AFT).
 
 ## One-time setup
 
@@ -320,8 +321,8 @@ small caps. Change any rule knowing it cannot be patched after publish.
   logic lives in `src/mutant.rs`; the rules hold one-line calls. A new rule that can go
   wrong in a plausible way gets a mutant and a scenario. `docs/metadata-fields.toml`
   lists every plaintext field and map key of a populated state and `tests/metadata_disclosure.rs`
-  fails unless the list is exact (a field cannot become public without the README
-  line; `release.sh` refusing to publish on it comes with C3). Both run in
+  fails unless the list is exact. The README's "What others can see" is written by
+  hand from that toml and nothing checks it, so update both. Both tests run in
   `check-drift`. The slow ones run in `.github/workflows/inbox-v2-gates.yml` on a
   PR that touches the contract, and nightly, and are not required checks: branch
   coverage (`scripts/check-branch-coverage.sh`, an arm never visited fails unless
@@ -1107,8 +1108,8 @@ how to use the matrix.
 ### Automated (Playwright)
 
 The Playwright suite at `ui/tests/` tests the UI in offline mode
-(`--features example-data,no-sync`) across 5 browser/viewport
-profiles: Desktop Chrome, Firefox, Safari, Pixel 5, iPhone 13.
+(`--features example-data,no-sync`) across two
+Chromium profiles: Desktop Chrome and Pixel 5.
 
 One-time setup:
 

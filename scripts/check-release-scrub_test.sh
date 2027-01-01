@@ -4,8 +4,7 @@
 # legacy real-node task, set the flag for their whole flow.
 #
 # It never runs a release. It runs apart from scripts/release.sh on purpose:
-# while `.release-freeze` exists, release.sh stops before it reaches any of
-# this, so only this test shows the check works before the freeze lifts.
+# CI runs it, so a broken check is found before a release needs it.
 #
 # Usage: scripts/check-release-scrub_test.sh
 

@@ -160,7 +160,7 @@ jobs:
       - name: Release freeze stops release.sh
         run: scripts/release-freeze_test.sh
 
-      # Runs apart from release.sh, so the freeze does not hide a broken check.
+      # Runs apart from release.sh, so a broken check is found before a release.
       - name: A release cannot ship with scrub off
         run: scripts/check-release-scrub_test.sh
 
