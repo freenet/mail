@@ -35,8 +35,9 @@ between releases.
    browser storage, so you need the recovery key to restore the identity
    if you lose that node. Anyone who has the key can use your identity.
 
-4. **Exchange addresses.** The ↗ button next to your identity copies your
-   address, `name@address`, and a `verify:` line of six words. Send both.
+4. **Exchange addresses.** The ↗ button next to your identity shows your
+   address, `name@address`, and a `verify:` line of six words. Press Copy
+   and send both.
    "Import contact" takes theirs: compare the six words with them some
    other way, such as by phone.
 
@@ -98,7 +99,7 @@ encrypted. These things are not:
 
 - **About you:** your public keys, whether you take mail from anyone or only
   from Ghost Key holders (and of which tier), how often you change these
-  settings, when you last reset all passes, and roughly when your node last
+  settings, when all your passes were last reset, and roughly when your node last
   updated the inbox.
 - **About each message:** when it arrived and when you collected it, the hour
   it was sent, and which of three sizes it is (8, 16 or 32 KiB).
@@ -120,7 +121,8 @@ field of a v0.3.0 inbox and why it is public.
 key, which identifies them, and moving to v0.3.0 does not remove it. The
 setting "Accept verified senders without tokens" publishes the public keys of
 the contacts you have verified. It is off by default and affects only mail
-sent from v0.2, so leave it off.
+sent from v0.2, so leave it off. If you turned it on, turning it off takes the
+list out of your inbox.
 
 ### Why two contracts in front of the UI?
 
