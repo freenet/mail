@@ -38,13 +38,17 @@ expect "a freeze file stops the gate with exit 3" 3 "$code" "releases are frozen
 run env RELEASE_FREEZE_TEST=1 RELEASE_FREEZE_FILE="$TMP/absent" "$GATE"
 expect "without a freeze file the gate passes" 0 "$code"
 
-if [ -e "$ROOT/.release-freeze" ]; then
-    run env RELEASE_FREEZE_FILE="$TMP/absent" "$GATE"
-    expect "RELEASE_FREEZE_FILE without the test flag does not lift the freeze" 3 "$code" "is ignored outside the freeze test"
+# A copy of the two scripts with a freeze file at its root, so that these hold
+# whether or not this tree is frozen.
+mkdir -p "$TMP/frozen/scripts"
+cp "$GATE" "$ROOT/scripts/release.sh" "$TMP/frozen/scripts/"
+echo "frozen for the test" > "$TMP/frozen/.release-freeze"
 
-    run "$ROOT/scripts/release.sh" --check-freeze
-    expect "the committed .release-freeze stops release.sh at the gate" 3 "$code" "releases are frozen"
-fi
+run env RELEASE_FREEZE_FILE="$TMP/absent" "$TMP/frozen/scripts/check-release-freeze.sh"
+expect "RELEASE_FREEZE_FILE without the test flag does not lift the freeze" 3 "$code" "is ignored outside the freeze test"
+
+run "$TMP/frozen/scripts/release.sh" --check-freeze
+expect "a .release-freeze at the root stops release.sh at the gate" 3 "$code" "releases are frozen"
 
 run env RELEASE_FREEZE_TEST=1 RELEASE_FREEZE_FILE="$TMP/freeze" "$ROOT/scripts/release.sh" --check-freeze
 expect "release.sh runs the gate" 3 "$code" "releases are frozen"
