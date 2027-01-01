@@ -143,7 +143,8 @@ On Linux, tar is already GNU tar; install the rest the same way.
 
 The real-node tests and the smoke test run Playwright through `npx`, so Node.js
 must be on the `PATH` of the shell that runs the release (an `nvm` install often
-is not, outside an interactive shell). Set Playwright up once with
+is not, outside an interactive shell). `release.sh` checks for it only when it
+runs the real-node tests. Set Playwright up once with
 `cargo make test-ui-playwright-setup`.
 
 ## The release

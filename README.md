@@ -35,18 +35,21 @@ between releases.
    browser storage, so you need the recovery key to restore the identity
    if you lose that node. Anyone who has the key can use your identity.
 
-4. **Exchange addresses.** "Share address" copies yours, as
-   `name@address`. "Import contact" takes theirs.
+4. **Exchange addresses.** The ↗ button next to your identity copies your
+   address, `name@address`, and a `verify:` line of six words. Send both.
+   "Import contact" takes theirs: compare the six words with them some
+   other way, such as by phone.
 
-5. **Send a message.** Your first message to someone waits in their
-   new-contacts queue until they accept you. After that, your mail goes
-   straight to their inbox.
+5. **Send a message.** Your first message to someone waits until they
+   accept you, under Settings, "Address & new contacts". After that, your
+   mail goes straight to their inbox.
 
 **Coming from v0.2?** Mail moves your identities, contacts and mail over
 the first time you open it. Then save the recovery key of every identity
-again, even if you saved one in v0.2, and open Mail a few more times: only
-then does it clear the old copy. You cannot write to someone who has not
-opened v0.3.0 yet.
+again, even if you saved one in v0.2, and press "I've saved it". Mail clears
+the old copy on your node only after that, over the next few times you open
+it. "Migration status" on the first screen says if something is holding it up.
+You cannot write to someone who has not opened v0.3.0 yet.
 
 ## How it works
 
@@ -67,11 +70,12 @@ Three on-chain contracts and one delegate make up the system:
   the container contract forwards to: to open or link the app, use the
   URL under [Try it](#try-it).
 - **Inbox contract** ([`contracts/inbox-v2/`](contracts/inbox-v2/)):
-  one per user. It holds encrypted messages until their owner collects
+  one per identity. It holds encrypted messages until their owner collects
   them, and decides what may be added. A contact writes with a pass that
-  the owner gave them and can revoke. Everyone else shares a
-  new-contacts queue of 16 places, which the owner can limit to senders
-  who prove a [Ghost Key](https://freenet.org/ghostkey/).
+  the owner gave them and can revoke, and an invite admits a few messages.
+  Everyone else shares a new-contacts queue of 16 places, which the owner
+  can limit to senders who prove a
+  [Ghost Key](https://freenet.org/ghostkey/).
 - **Mail delegate** ([`delegates/mail-delegate/`](delegates/mail-delegate/)):
   runs inside the user's own Freenet node. It holds their private keys,
   contacts and saved mail, and signs and decrypts for the UI. If the node
@@ -82,28 +86,41 @@ The wasm of all four is frozen in
 [`published-contract/`](published-contract/README.md), because their ids,
 and so the place where a user's data lives, depend on its exact bytes.
 [`contracts/inbox/`](contracts/inbox/) and [`modules/`](modules/) hold the
-v0.2 contracts and delegates, which Mail still reads to move a v0.2 user's
-data over.
+v0.2 contracts and delegates. Mail reads them to move a v0.2 user's data
+over, and still publishes a v0.2 inbox for each new identity, so that
+importing a contact by a v0.2 address works.
 
 ### What others can see
 
 Inbox contracts are public: anyone on the network can read one and watch it
-change. Message text, titles and sender names are encrypted. This is not:
+change. In a v0.3.0 inbox, message text, titles and sender names are
+encrypted. These things are not:
 
 - **About you:** your public keys, whether you take mail from anyone or only
-  from Ghost Key holders, and roughly when you were last active.
+  from Ghost Key holders (and of which tier), how often you change these
+  settings, when you last reset all passes, and roughly when your node last
+  updated the inbox.
 - **About each message:** when it arrived and when you collected it, the hour
   it was sent, and which of three sizes it is (8, 16 or 32 KiB).
 - **About your contacts:** each one writes under a random number that stays
-  the same, so an observer can count your contacts and see how often each
-  writes, but not who they are. Someone who watches two inboxes may link them
-  by timing.
+  the same. An observer can count these numbers, see how often each one
+  writes, and see which one you cut off when you revoke a pass, but the
+  number does not say who it is. Someone who watches two inboxes may link
+  them by timing.
+- **About invites:** how many messages an invite allows and how many have
+  been used.
 - **About Ghost Key senders:** if you limit new contacts to Ghost Key
   holders, each waiting message shows the sender's Ghost Key, its tier and
   its month.
 
 [`docs/metadata-fields.toml`](docs/metadata-fields.toml) lists every public
-field and why it is public.
+field of a v0.3.0 inbox and why it is public.
+
+**The v0.2 inbox shows more.** Mail still in one shows each sender's public
+key, which identifies them, and moving to v0.3.0 does not remove it. The
+setting "Accept verified senders without tokens" publishes the public keys of
+the contacts you have verified. It is off by default and affects only mail
+sent from v0.2, so leave it off.
 
 ### Why two contracts in front of the UI?
 

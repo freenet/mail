@@ -3,7 +3,8 @@
 ## Overview
 
 Decentralized email application built on Freenet. Uses Dioxus for the web UI,
-WASM contracts for inbox storage, and Anti-Flood Tokens (AFT) for rate limiting.
+WASM contracts for inbox storage, and passes with a new-contacts queue to limit
+unwanted mail (v0.2.x used Anti-Flood Tokens, AFT).
 
 ## One-time setup
 
