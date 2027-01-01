@@ -161,8 +161,8 @@ ui_jobs_tests() {
         --no-default-features --features example-data,no-sync \
         -- kept_import_is_unread unread_flags_mark an_import_between the_loop_starts the_probe_marker
 }
-candidate_check() { "$STAGE/scripts/check-delegate-candidate.sh"; }
-inbox_candidate_check() { "$STAGE/scripts/check-inbox-candidate.sh"; }
+frozen_delegate_check() { "$STAGE/scripts/check-delegate-frozen.sh"; }
+frozen_inbox_check() { "$STAGE/scripts/check-inbox-frozen.sh"; }
 inbox_rule_tests() {
     cargo test --manifest-path "$STAGE/contracts/inbox-v2/Cargo.toml" --test canonical --test rules
 }
@@ -230,8 +230,8 @@ baseline "inbox v2 byte vectors" inbox_vectors_check
 baseline "branch coverage check" coverage_check_tests
 baseline "mutants triage check" triage_check_tests
 baseline "verify-merge check" verify_merge_check_tests
-[ "$WASM" -eq 1 ] && baseline "candidate check" candidate_check
-[ "$WASM" -eq 1 ] && baseline "inbox candidate check" inbox_candidate_check
+[ "$WASM" -eq 1 ] && baseline "frozen delegate check" frozen_delegate_check
+[ "$WASM" -eq 1 ] && baseline "frozen inbox check" frozen_inbox_check
 if [ "$failures" -ne 0 ]; then
     echo "the guards fail without any regression applied; nothing below would mean anything"
     exit 1
@@ -1923,6 +1923,9 @@ guard "the kept real-node tests run with a release's delegate" "$STAGE/Makefile.
 guard "a release refuses a build that sends the v0.2.x way" "$STAGE/scripts/check-release-scrub.sh" \
     'if [ "$v1_send" -eq 1 ]; then exit 1; fi' '' \
     "not ok - a production build that sends the v0.2.x way is refused" scrub_release_tests
+guard "a release refuses a delegate that hands out a signing seed" "$STAGE/scripts/check-release-scrub.sh" \
+    '[ "$ABSENT" -eq 0 ] && grep -a -q -F -- "$DELEGATE_MARKER" "$file"' 'false' \
+    "not ok - a production build whose delegate has v1-transition is refused" scrub_release_tests
 guard "only the feature sends the v0.2.x way" "$STAGE/ui/src/v2/mod.rs" \
     'pub(crate) const V1_SEND: bool = cfg!(all(feature = "v1-transition", feature = "use-node"));' \
     'pub(crate) const V1_SEND: bool = cfg!(feature = "use-node");' \
@@ -1931,15 +1934,15 @@ guard "the freeze override needs the test flag" "$STAGE/scripts/check-release-fr
     'if [ "${RELEASE_FREEZE_TEST:-}" = "1" ]; then' 'if true; then' \
     "not ok - RELEASE_FREEZE_FILE without the test flag does not lift the freeze" freeze_tests
 if [ "$WASM" -eq 1 ]; then
-    guard "the candidate is the source's build" "$D/store.rs" \
+    guard "the frozen delegate is the source's build" "$D/store.rs" \
         'pub const MAX_PENDING_PROMPTS: usize = 4;' 'pub const MAX_PENDING_PROMPTS: usize = 5;' \
-        'FAIL: published-contract/candidate/mail_delegate is not what' candidate_check
-    guard "the inbox candidate is the source's build" "$STAGE/contracts/inbox-v2/src/merge.rs" \
+        'FAIL: published-contract/wasm/v2/mail_delegate is not what' frozen_delegate_check
+    guard "the frozen inbox is the source's build" "$STAGE/contracts/inbox-v2/src/merge.rs" \
         'per_pass: 8,' 'per_pass: 9,' \
-        'FAIL: published-contract/candidate/inbox_v2 is not what' inbox_candidate_check
+        'FAIL: published-contract/wasm/v2/inbox_v2 is not what' frozen_inbox_check
     guard "inbox v2: a contract build with the test seam does not compile" "$STAGE/contracts/inbox-v2/Cargo.toml" \
         'default = ["freenet-main-contract"]' 'default = ["freenet-main-contract", "plausible-mutants"]' \
-        'the plausible-mutants test seam is not part of the contract' inbox_candidate_check
+        'the plausible-mutants test seam is not part of the contract' frozen_inbox_check
     # The release guard's own tests build real WASM and show each refusal,
     # including each of its two feature checks alone.
     if [ "$LIST" -eq 1 ]; then

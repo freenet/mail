@@ -15,9 +15,10 @@
 #      file, and every file under published-contract/wasm/ has a row;
 #   2. generations: every file in a wasm/v<N>/ directory is a known WASM,
 #      code-hash or parameters file, each WASM has its code-hash file, and
-#      v1 holds all five artifacts;
+#      each artifact is in the generation that first shipped it, not before;
 #   3. code hashes: `fdev inspect` of each WASM equals its committed
-#      *_code_hash file, and for v1 also the hash pinned below;
+#      *_code_hash file, and in its first generation also the hash pinned
+#      below;
 #   4. build paths: WASM in generations after v1 contains no build-machine
 #      path (scripts/check-wasm-paths.sh). v1 is exempt: it is the bytes that
 #      shipped, built before path remapping existed, and they embed the
@@ -39,13 +40,15 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 WEBAPP_CONTRACT_ID="GeQLXXR8sfGe31BNRJoVxkvGUTnBkufJ4gTaoX5NWnU5"
 CONTAINER_CONTRACT_ID="122f6AR7PyF8d8mhczuNQM4xrLtBf5t8g2iB7PEVT7KC"
 
-# <wasm name> <fdev inspect kind> <code-hash file> <v1 code hash>
+# <wasm name> <fdev inspect kind> <code-hash file> <first generation> <its code hash there>
 ARTIFACTS=(
-    "freenet_email_inbox code inbox_code_hash Av3KF7WSod8E5qkABKWDYenhPkF246rC5aUMcHZ3Frdc"
-    "freenet_token_allocation_record code token_allocation_record_code_hash 4cLK44213nxHtt9pCZQgQkPg6sXGukcYojjRt6k1oEev"
-    "freenet_token_generator delegate token_generator_code_hash H4kgUiEdhRS8F4A53Pfv9ohvSPYPrr1oQsgA3JdxBbCy"
-    "identity_management delegate identity_management_code_hash BbtKhHhRR24CZ1vdnzErMtJejWxNL3VKAisgu6Wggkht"
-    "mail_local_state delegate mail_local_state_code_hash 5FGNJrAWVxvXjkZxwRm4MptGXu53XUP6epnaGAGT4wGT"
+    "freenet_email_inbox code inbox_code_hash v1 Av3KF7WSod8E5qkABKWDYenhPkF246rC5aUMcHZ3Frdc"
+    "freenet_token_allocation_record code token_allocation_record_code_hash v1 4cLK44213nxHtt9pCZQgQkPg6sXGukcYojjRt6k1oEev"
+    "freenet_token_generator delegate token_generator_code_hash v1 H4kgUiEdhRS8F4A53Pfv9ohvSPYPrr1oQsgA3JdxBbCy"
+    "identity_management delegate identity_management_code_hash v1 BbtKhHhRR24CZ1vdnzErMtJejWxNL3VKAisgu6Wggkht"
+    "mail_local_state delegate mail_local_state_code_hash v1 5FGNJrAWVxvXjkZxwRm4MptGXu53XUP6epnaGAGT4wGT"
+    "mail_delegate delegate mail_delegate_code_hash v2 8c7BbrdA4tSeeEBxSub2zeXrhsZkLLSFnC5qYZh7C1ZN"
+    "inbox_v2 code inbox_v2_code_hash v2 GpuWR879xBi13sSeDhoT1zNzEhVmMBFSEr1aoJGCc8a6"
 )
 PARAMS_FILES=(identity-manager-params mail-local-state-params)
 
@@ -93,6 +96,9 @@ inspect() {
     printf '%s\n' "$out" | sed -n 's/^code hash: *//p' | tr -d '[:space:]'
 }
 
+for gen in v1 v2; do
+    [ -d "published-contract/wasm/$gen" ] || fail "published-contract/wasm/$gen is missing"
+done
 for dir in published-contract/wasm/*/; do
     gen=$(basename "$dir")
     case "$gen" in
@@ -105,7 +111,7 @@ for dir in published-contract/wasm/*/; do
         name=${f#"$dir"}
         known=0
         for row in "${ARTIFACTS[@]}"; do
-            read -r wasm _ hash_file _ <<< "$row"
+            read -r wasm _ hash_file _ _ <<< "$row"
             [ "$name" = "$wasm" ] || [ "$name" = "$hash_file" ] && known=1
         done
         for p in "${PARAMS_FILES[@]}"; do [ "$name" = "$p" ] && known=1; done
@@ -113,11 +119,14 @@ for dir in published-contract/wasm/*/; do
     done < <(find "$dir" -mindepth 1 \( -type f -o -type l -o -type d \) -print0)
 
     for row in "${ARTIFACTS[@]}"; do
-        read -r wasm kind hash_file pinned <<< "$row"
+        read -r wasm kind hash_file first pinned <<< "$row"
         if [ ! -f "$dir$wasm" ]; then
-            [ "$gen" = v1 ] && fail "$dir$wasm is missing (v1 ships all five artifacts)"
+            [ "$gen" = "$first" ] && fail "$dir$wasm is missing ($first shipped it)"
             [ -f "$dir$hash_file" ] && fail "$dir$hash_file has no $wasm beside it"
             continue
+        fi
+        if [ "${gen#v}" -lt "${first#v}" ]; then
+            fail "$dir$wasm is in a generation before $first, the first that has it"
         fi
         if [ ! -s "$dir$hash_file" ]; then
             fail "$dir$wasm has no code-hash file $dir$hash_file"
@@ -128,8 +137,8 @@ for dir in published-contract/wasm/*/; do
             fail "fdev inspect could not read $dir$wasm"
         elif [ "$actual" != "$committed" ]; then
             fail "$dir$wasm has code hash $actual, $dir$hash_file says $committed"
-        elif [ "$gen" = v1 ] && [ "$actual" != "$pinned" ]; then
-            fail "$dir$wasm has code hash $actual, the pinned v1 hash is $pinned"
+        elif [ "$gen" = "$first" ] && [ "$actual" != "$pinned" ]; then
+            fail "$dir$wasm has code hash $actual, the pinned $first hash is $pinned"
         else
             pass "$dir$wasm code hash $actual"
         fi

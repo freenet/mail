@@ -49,8 +49,8 @@ delete the row if the behavior is gone.
 | Suite | Command |
 |---|---|
 | offline | `cargo make test-ui-playwright` |
-| iso (cross-node gated) | `FREENET_LIVE_E2E_SEND=1 cargo make test-e2e-real-node` |
-| iso state | `cargo make test-e2e-inbox-v2` |
+| iso state, inbox v2 between two nodes | `cargo make test-e2e-inbox-v2` |
+| iso (v0.2.x sending; refuses to run while the UI embeds a frozen delegate, as since v0.3.0) | `FREENET_LIVE_E2E_SEND=1 cargo make test-e2e-real-node` |
 | liveness | `scripts/smoke-test-production.sh <url>` |
 | rust | `cargo test --workspace` |
 

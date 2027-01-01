@@ -49,6 +49,13 @@ GHOST_MARKER="freenet-mail:test-ghost-master-built-in"
 # production only: a test publish's delegate still has that way.
 V1_SEND_MARKER="freenet-mail:v1-send-built-in"
 
+# In a mail delegate built with its own `v1-transition` feature
+# (V1_TRANSITION_MARKER in delegates/mail-delegate/src/handlers.rs): it hands an
+# identity's signing seed to the page. The UI embeds the delegate's bytes, so
+# the marker shows here whichever file they came from. Production only: the
+# background proof's test publish embeds such a build on purpose.
+DELEGATE_MARKER="freenet-mail-delegate:v1-transition-enabled"
+
 found=0
 v1_send=0
 while IFS= read -r -d '' file; do
@@ -69,6 +76,11 @@ while IFS= read -r -d '' file; do
     if [ "$ABSENT" -eq 0 ] && grep -a -q -F -- "$V1_SEND_MARKER" "$file"; then
         echo "error: $file sends mail the v0.2.x way: it was built with FREENET_UI_FEATURES=v1-transition." >&2
         echo "       A release's delegate refuses that. Unset the variable and rebuild." >&2
+        v1_send=1
+    fi
+    if [ "$ABSENT" -eq 0 ] && grep -a -q -F -- "$DELEGATE_MARKER" "$file"; then
+        echo "error: $file embeds a mail delegate built with v1-transition, which hands" >&2
+        echo "       the identity's signing seed to the page. Embed the frozen one." >&2
         v1_send=1
     fi
     if [ "$ABSENT" -eq 1 ]; then

@@ -14,7 +14,7 @@ description = "Freenet Mail's inbox contract, second generation"
 # EXCLUDED from the root workspace. A contract's id derives from its WASM, so
 # every dependency that reaches the WASM is pinned exactly, and the crate is
 # built only by scripts/build-wasm.sh (remapped paths, --locked). Its WASM is
-# committed under published-contract/candidate/ until v0.3.0 freezes it.
+# frozen under published-contract/wasm/v2/.
 #
 # Do not add `getrandom`, `rand` or anything that reads the clock: a contract
 # has neither, and its rules must be a function of its inputs.

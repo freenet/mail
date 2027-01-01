@@ -116,8 +116,11 @@ old version forever (this is how v0.1.9 through v0.1.11 all shipped with
 Bump it BEFORE running `scripts/release.sh`:
 
 ```bash
-# In Cargo.toml [workspace.package], set version = "<new>"
+# In Cargo.toml [workspace.package], set version = "<new>". Leave protocol/ and
+# wire-v1/ at their own fixed version: the frozen mail delegate's bytes depend on it.
 cargo update --workspace      # refreshes Cargo.lock
+# web-container has its own lockfile, which records the workspace version too
+cargo update --manifest-path contracts/web-container/Cargo.toml -p freenet-email-core
 git commit -am "chore: bump workspace version to <new>"
 git push
 ```
@@ -148,7 +151,9 @@ What happens, in order:
 
 1. **Preflight checks** — branch, clean tree, tag availability, key
    present, tools installed, Freenet node reachable, frozen artifacts
-   matching their pins (`scripts/check-frozen-artifacts.sh`).
+   matching their pins (`scripts/check-frozen-artifacts.sh`), and the frozen
+   mail delegate and inbox v2 being this source's build
+   (`scripts/check-release-delegate.sh`).
 2. **Test gate** — `cargo make test`, `test-inbox`, `clippy`, then
    `test-e2e-inbox-v2` and `test-e2e-legacy-migration` on real nodes
    (`FREENET_RELEASE_E2E=0` skips both). Any failure aborts.
@@ -226,7 +231,7 @@ There are two ways to cover the real round trip:
    against two fresh nodes, isolated from the real network. This exercises
    real key generation, real contract puts, and real mail between
    identities on different nodes.
-2. **Manual**: the 7-step checklist in AGENTS.md §"End-to-end
+2. **Manual**: the checklist in AGENTS.md §"End-to-end
    testing", run against a real `freenet network` node. This is the
    canonical acceptance gate for a real release.
 

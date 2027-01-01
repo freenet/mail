@@ -15,7 +15,7 @@ on:
     paths:
       - 'contracts/inbox-v2/**'
       - 'docs/metadata-fields.toml'
-      - 'published-contract/candidate/inbox_v2*'
+      - 'published-contract/wasm/v2/inbox_v2*'
       - 'scripts/check-branch-coverage*'
       - 'scripts/check-mutants-triage*'
       - 'scripts/check-fdev-verify-merge*'
@@ -157,7 +157,7 @@ jobs:
             | tar -xz -C "$HOME/.cargo/bin/" fdev
           chmod +x "$HOME/.cargo/bin/fdev"
           fdev --version
-      - name: Core's merge laws hold on the candidate, every case explicit
+      - name: Core's merge laws hold on the frozen contract, every case explicit
         run: bash scripts/check-fdev-verify-merge.sh
 
   cost:

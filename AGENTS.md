@@ -26,8 +26,9 @@ a rebuild embeds the build machine's absolute paths and gives different
 bytes on every machine (#348). `published-contract/README.md` lists the
 files and the procedure for adding a generation.
 
-- The UI embeds `published-contract/wasm/v1/*`; `cargo make build` builds
-  only the UI.
+- The UI embeds `published-contract/wasm/v2/*` (the mail delegate and inbox v2)
+  and `wasm/v1/*` (the v0.2.x contracts and delegates it migrates from);
+  `cargo make build` builds only the UI.
 - The webapp contract (`web_container_contract.wasm`, id
   `GeQLXXR8sfGe31BNRJoVxkvGUTnBkufJ4gTaoX5NWnU5`) and the container contract
   (`container.wasm`, id `122f6AR7PyF8d8mhczuNQM4xrLtBf5t8g2iB7PEVT7KC`) are
@@ -44,6 +45,10 @@ files and the procedure for adding a generation.
 - Changing anything under `contracts/`, `modules/` or `common/` does not
   change what ships until the UI's includes point at a new generation.
   Clippy and tests still cover that source.
+- The v2 files must also stay exactly what the source builds: CI fails on a
+  change to `delegates/mail-delegate`, `contracts/inbox-v2`, `protocol/` or
+  `wire-v1/` that alters their bytes. Such a change needs a new generation and
+  a migration, so make it only for a reason worth one.
 
 ### The mail delegate
 
@@ -245,19 +250,19 @@ recovery-key codec. Its encoding is pinned per variant in
   pass with the next mail. No epoch bump is forced.
 - **Imports:** a node refuses to instantiate a module that imports a function
   it does not provide. `scripts/check-delegate-imports.sh` (a step of CI
-  `check-drift`, so it blocks) compares the candidate's imports to
+  `check-drift`, so it blocks) compares the frozen delegate's imports to
   `scripts/delegate-imports-allowlist.txt`, which a delegate test pins to the
   stdlib's host set.
 
-Its WASM lives under `published-contract/candidate/` until a release
-freezes it into `published-contract/wasm/v2/`.
-`scripts/check-delegate-candidate.sh` (CI `check-drift`) fails unless the
-committed bytes are exactly what the source builds. Rebuild it after
-changing the delegate, `protocol/` or `wire-v1/`, test-only edits
-included (they have been seen to change the bytes)
-(`published-contract/candidate/README.md`). `scripts/check-release-delegate.sh`,
-run by `release.sh`, refuses a release whose UI embeds the candidate or whose
-delegate was built with the `v1-transition` feature.
+Its WASM is frozen at `published-contract/wasm/v2/mail_delegate`, built without
+the `v1-transition` feature. `scripts/check-delegate-frozen.sh` (CI
+`check-drift`) fails unless those bytes are exactly what the source builds.
+Test-only edits in its source files, and the versions of `protocol/` and
+`wire-v1/`, have been seen to change the bytes, which is why those two crates do
+not take the workspace version. `scripts/check-release-delegate.sh`, run by
+`release.sh`, refuses a release whose UI embeds an unfrozen build, whose delegate
+was built with `v1-transition`, or whose delegate or inbox v2 is not the
+source's build.
 `scripts/check-guards-fail.sh` shows each of these guards failing when what
 it guards is broken. CI runs it as the `guard-shards` matrix (`--shard I/N`);
 `check-drift`, the required check, passes only if `drift-checks` and every
@@ -277,7 +282,7 @@ guard on a file under a new directory needs an `area_of` entry.
 
 ### Inbox v2
 
-`contracts/inbox-v2` is the next inbox. The UI uses its candidate
+`contracts/inbox-v2` is the inbox since v0.3.0. The UI uses it
 (`ui/src/v2/`, below) alongside v1, and the v1 source stays at
 `contracts/inbox` so the frozen generation stays readable.
 `merge::merge` is the one set of rules: `update_state` calls it, and
@@ -324,14 +329,14 @@ small caps. Change any rule knowing it cannot be patched after publish.
   cargo-mutants over the rules (`scripts/check-mutants-triage.sh`: a survivor
   needs a line in `mutants-triage.md`, a stale line fails, and so does a run
   that tested fewer than 10 mutants or caught none), core's
-  `fdev verify-merge` on the candidate over generated states
+  `fdev verify-merge` on the frozen contract over generated states
   (`scripts/check-fdev-verify-merge.sh`; inconclusive is not a pass), and the
   cost of the worst calls (`scripts/check-inbox-cost.sh`: wasmtime fuel under a
   budget calibrated to decision 8's 2.5 s, with the calibration in the
   script; re-measure it when a change moves the mix of work). The
   `check-guards-fail.sh` guards named `inbox v2: ...` show each gate failing.
-- **Candidate:** `published-contract/candidate/inbox_v2`, built only by
-  `scripts/build-wasm.sh`; `scripts/check-inbox-candidate.sh` (CI `check-drift`)
+- **Frozen WASM:** `published-contract/wasm/v2/inbox_v2`, built only by
+  `scripts/build-wasm.sh`; `scripts/check-inbox-frozen.sh` (CI `check-drift`)
   fails unless the committed bytes are what the source builds. Unlike the mail
   delegate, it needs no fault sweeps: a contract has no storage of its own.
 
@@ -358,9 +363,10 @@ a build with `v1-transition`.
   delegate built with the delegate's own `v1-transition`. The background proof
   builds one from this source and embeds it (the `built-delegate` feature, which
   brings `e2e-probe`, so no publish takes the build). `test-e2e-real-node`
-  embeds the committed delegate, so it fails once that is a frozen release one,
-  and its workflow then skips it. A real-node test that needs no v0.2.x sending
-  therefore belongs in `ui/tests/live-state.spec.ts`, not in `live-node.spec.ts`.
+  embeds the committed delegate, so it refuses to run while that is a frozen
+  one, and its workflow skips it. It is for a candidate of a next generation. A
+  real-node test that needs no v0.2.x sending therefore belongs in
+  `ui/tests/live-state.spec.ts`, not in `live-node.spec.ts`.
   `release.sh` runs `test-e2e-inbox-v2`
   and `test-e2e-legacy-migration`.
   Only this build publishes a token record and token-generator delegate for an
@@ -530,7 +536,10 @@ container contract keeps its own pin in `contracts/facade/rust-toolchain.toml`
 (rustc 1.95.0), because its bytes are its stable URL and they depend on the
 compiler; rustup applies it to every cargo command run in that directory.
 Bump the root pin and the `dtolnay/rust-toolchain@` refs in
-`.github/workflows/` together. Bump the container pin only to deliberately
+`.github/workflows/` together. If a bump makes the frozen v2 checks in
+`check-drift` fail, keep the old compiler for `delegates/mail-delegate` and
+`contracts/inbox-v2` with a pin of their own; never regenerate the frozen
+files. Bump the container pin only to deliberately
 re-key the container contract.
 
 ### Running a Freenet node
@@ -800,7 +809,7 @@ need refreshing (`--locked` in `scripts/check-excluded-crates.sh` flags
 that). What protects every deployed contract, that one included, is that
 the shipped bytes are frozen. Lockfile isolation does not make a rebuild reproducible
 (embedded build paths, #348), which is why the shipped bytes are frozen
-under `published-contract/wasm/v1/` and the UI embeds those, never a fresh
+under `published-contract/wasm/` and the UI embeds those, never a fresh
 build. A deliberate rotation (e.g. a contract bugfix that needs a data
 migration) is a new generation: see "Frozen artifacts" above and
 `published-contract/README.md`.
@@ -1140,16 +1149,17 @@ scope and the rationale.
 `ui/tests/live-node.spec.ts` drives the real `use-node` build through
 the AFT permission flow against the isolated 2-node network from
 `scripts/run-isolated-nodes.sh`. The build has the UI's `v1-transition`
-feature, since that flow is the v0.2.x way of sending, so it cannot run once the
-UI embeds a release's delegate. `cargo make test-e2e-inbox-v2` sends as v0.3.0
+feature, since that flow is the v0.2.x way of sending, so it cannot run while the
+UI embeds a frozen delegate, as it does now. `cargo make test-e2e-inbox-v2` sends as v0.3.0
 does and also runs `ui/tests/live-state.spec.ts`, for whatever does not depend on
 the way of sending. One command runs the full pipeline:
 
 ```bash
-cargo make test-e2e-real-node
+cargo make test-e2e-inbox-v2     # while a frozen delegate is embedded, as now
+cargo make test-e2e-real-node    # only with an unfrozen v1-transition delegate
 ```
 
-This wipes any prior iso-node state, brings up gw + peer on free ports
+Each wipes any prior iso-node state, brings up gw + peer on free ports
 under `target/iso` (`FREENET_E2E_ROOT` and `FREENET_ISO_*` override them;
 CI uses `~/freenet-mail-iso`), publishes the webapp to the gw, then runs
 Playwright with
@@ -1158,13 +1168,13 @@ The harness only writes to a node it started: `run-isolated-nodes.sh`
 refuses any listener its pidfile does not name, and `publish-email-iso`
 runs its `check-ours` first. nova runs a production gateway on the old
 default ports, 7510 and 31338.
-The spec covers the send-via-address-book → AFT permission → inbox UPDATE
+`live-node.spec.ts` covers the send-via-address-book → AFT permission → inbox UPDATE
 round trip, replies, and sent and deleted mail across a reload.
 
 To leave the iso nodes up for inspection after the run:
 
 ```bash
-FREENET_E2E_KEEP=1 cargo make test-e2e-real-node
+FREENET_E2E_KEEP=1 cargo make test-e2e-inbox-v2
 cargo make iso-nodes-status
 cargo make iso-nodes-down   # when done
 ```
@@ -1183,7 +1193,7 @@ embeds ran on the node). Day-1 AFT cap is dodged by wiping node data per run, so
 single-identity self-send works for the first send of the run.
 
 CI scope: `e2e-real-node.yml` runs both suites on every PR, on tags and
-nightly, and this one only until a release's delegate is embedded.
+nightly, and this one only while the UI embeds an unfrozen delegate.
 
 ### Manual E2E checklist (against a local node)
 

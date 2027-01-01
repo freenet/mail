@@ -1,11 +1,14 @@
 [toolchain]
 # Latest stable for the workspace and the out-of-workspace contract crates.
-# Nothing published is rebuilt with it: the contract and delegate WASM the UI
-# embeds are frozen under published-contract/wasm/, and a new generation is
-# built deliberately with scripts/build-wasm.sh.
+# No release rebuilds the contract and delegate WASM the UI embeds: they are
+# frozen under published-contract/wasm/. But CI and scripts/release.sh rebuild
+# the v2 mail delegate and inbox with this toolchain and fail unless the bytes
+# match. If a bump here changes those bytes, give delegates/mail-delegate and
+# contracts/inbox-v2 a pin at the old version, as contracts/facade has. Never
+# regenerate the frozen files.
 #
-# The one exception is the container contract, whose bytes are its stable
-# URL: it keeps its own pin in contracts/facade/rust-toolchain.toml.
+# The container contract's bytes are its stable URL, so it keeps its own pin in
+# contracts/facade/rust-toolchain.toml.
 #
 # Keep the `dtolnay/rust-toolchain@<version>` refs in .github/workflows/ in
 # step with this file; Dependabot is told to ignore that action.

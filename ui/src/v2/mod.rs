@@ -23,10 +23,10 @@ use freenet_mail_protocol::inbox_v2;
 use freenet_stdlib::prelude::{ContractInstanceId, ContractKey, Parameters};
 use serde::{Deserialize, Serialize};
 
-/// The inbox v2 contract. Still the candidate: v0.3.0 freezes it.
-pub(crate) const CODE: &[u8] = include_bytes!("../../../published-contract/candidate/inbox_v2");
+/// The inbox v2 contract's frozen WASM.
+pub(crate) const CODE: &[u8] = include_bytes!("../../../published-contract/wasm/v2/inbox_v2");
 pub(crate) const CODE_HASH: &str =
-    include_str!("../../../published-contract/candidate/inbox_v2_code_hash");
+    include_str!("../../../published-contract/wasm/v2/inbox_v2_code_hash");
 
 /// Whether Compose still sends the v0.2.x way to a recipient whose new
 /// address the page was never given. Only the real-node tests' builds do (the
