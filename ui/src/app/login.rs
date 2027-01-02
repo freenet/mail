@@ -11,7 +11,7 @@ use freenet_stdlib::prelude::ContractKey;
 use ml_dsa::{MlDsa65, SigningKey as MlDsaSigningKey, VerifyingKey as MlDsaVerifyingKey};
 use ml_kem::{DecapsulationKey, EncapsulationKey, MlKem768};
 
-use crate::app::contact_rename::{RenameContactForm, Renaming, rename_label};
+use crate::app::contact_rename::{ContactsSetAside, RenameContactForm, Renaming, rename_label};
 use crate::app::{User, UserId};
 use crate::clipboard::{CopyOutcome, copy_text};
 use crate::testid;
@@ -3272,6 +3272,7 @@ fn ContactsSection() -> Element {
     let mut verify_pending = use_context::<Signal<VerifyContactPending>>();
     let actions = use_coroutine_handle::<NodeAction>();
     let contacts = crate::app::address_book::all_contacts();
+    let set_aside = crate::app::address_book::contacts_set_aside();
     let mut renaming = use_signal(|| None::<Renaming>);
     let mut login_controller = use_context::<Signal<LoginController>>();
 
@@ -3289,7 +3290,7 @@ fn ContactsSection() -> Element {
                 "+ Import contact"
             }
         }
-        if contacts.is_empty() {
+        if contacts.is_empty() && set_aside.is_empty() {
             div { class: "empty-state",
                 div { class: "glyph sm", "aria-hidden": "true", "✉" }
                 p { class: "field-help", style: "text-align:center; max-width:36ch;",
@@ -3298,6 +3299,12 @@ fn ContactsSection() -> Element {
             }
         } else {
             div { class: "contact-list",
+                ContactsSetAside {
+                    contacts: set_aside,
+                    row_class: "contact-row",
+                    name_class: "contact-name",
+                    button_class: "btn btn-ghost btn-xs",
+                }
                 for contact in contacts {
                     {
                         let alias_str = contact.local_alias.to_string();

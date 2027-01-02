@@ -1,5 +1,6 @@
-//! The inline rename of a contact, in both lists that show contacts: on the
-//! identities page and in Settings, Contacts. They differ in their styles only.
+//! What the two lists that show contacts (on the identities page, and in
+//! Settings, Contacts) have in common: the inline rename, and the rows of
+//! contacts that can only be removed. They differ in their styles only.
 
 use dioxus::prelude::*;
 
@@ -76,6 +77,37 @@ pub(crate) fn RenameContactForm(
             }
             if let Some(error) = &now.error {
                 span { role: "alert", style: "flex-basis: 100%; color: #b91c1c; font-size: 12.5px;", "{error}" }
+            }
+        }
+    }
+}
+
+/// The stored contacts that carry an identity's own key: nothing can be sent to
+/// them, so each row has only a Remove button. The list passes them in
+/// (`address_book::contacts_set_aside`), so that they redraw with it.
+#[component]
+pub(crate) fn ContactsSetAside(
+    contacts: Vec<Contact>,
+    row_class: &'static str,
+    name_class: &'static str,
+    button_class: &'static str,
+) -> Element {
+    rsx! {
+        for contact in contacts {
+            div { class: row_class, "data-testid": testid::FM_CONTACT_SET_ASIDE,
+                div { class: name_class, style: "grid-column: 1 / 3;",
+                    span { "{contact.local_alias}" }
+                    span { style: "display: block; font-size: 12.5px; color: var(--ink3);",
+                        "Carries the key of one of your identities, so it can't be used as a contact."
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: button_class,
+                    "aria-label": format!("Remove contact {}", contact.local_alias.trim()),
+                    onclick: move |_| super::contact_store::remove_set_aside(&contact),
+                    "Remove"
+                }
             }
         }
     }

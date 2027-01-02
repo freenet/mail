@@ -285,9 +285,14 @@ thread_local! {
 
     /// The signing keys of contacts removed on this page. A load can read a
     /// contact before its removal is stored, and must not bring it back. Also
-    /// those a load refused ([`note_refused`]), so that the user is told once.
+    /// those set aside ([`set_aside`]), so that the user is told once.
     static REMOVED: RefCell<std::collections::HashSet<Vec<u8>>> =
         RefCell::new(std::collections::HashSet::new());
+
+    /// Stored contacts that carry the signing key of one of the user's own
+    /// identities. Mail is never addressed by them, so they are no entries of
+    /// the address book; they are kept only for the user to delete.
+    static SET_ASIDE: RefCell<Vec<Contact>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Record that the contact now shown as `label` lost the alias `original`.
@@ -526,13 +531,18 @@ pub fn register_identity(identity: &Identity) {
     let mut own_cards = false;
     // Looked up afresh each time: removing one can give another its name back.
     while let Some(card) = contact_by_vk(&vk) {
+        let name = given_name(&card.local_alias);
         remove_contact(&card.local_alias);
+        set_aside(Contact {
+            local_alias: name,
+            ..card
+        });
         own_cards = true;
     }
     if own_cards {
         crate::toast::push_toast_detached(
             format!(
-                "A contact carries the key of your identity \"{}\", so it isn't shown in Contacts.",
+                "A contact carries the key of your identity \"{}\", so it can't be used as a contact. You can remove it in Contacts.",
                 identity.alias
             ),
             crate::toast::ToastLevel::Warning,
@@ -594,11 +604,25 @@ pub(crate) fn shows(contact: &Contact) -> bool {
     })
 }
 
-/// A load refused the contact with signing key `vk` and said so: later loads
-/// on this page pass it over, as they do a removed one.
-#[cfg(any(test, feature = "use-node", feature = "example-data"))]
-pub(crate) fn note_refused(vk: &[u8]) {
-    REMOVED.with(|r| r.borrow_mut().insert(vk.to_vec()));
+/// Keep `contact`, which carries an identity's own signing key, out of the
+/// address book, where the user can still delete it. Later loads on this page
+/// pass it over, as they do a removed one.
+pub(crate) fn set_aside(contact: Contact) {
+    forget_set_aside(&contact.ml_dsa_vk_bytes);
+    REMOVED.with(|r| r.borrow_mut().insert(contact.ml_dsa_vk_bytes.clone()));
+    SET_ASIDE.with(|s| s.borrow_mut().push(contact));
+}
+
+/// The contacts set aside, while the identity whose key they carry is there.
+pub(crate) fn contacts_set_aside() -> Vec<Contact> {
+    let mut contacts = SET_ASIDE.with(|s| s.borrow().clone());
+    contacts.retain(|c| is_own_signing_key(&c.ml_dsa_vk_bytes));
+    contacts
+}
+
+/// The stored record for signing key `vk` is deleted: it is no longer listed.
+pub(crate) fn forget_set_aside(vk: &[u8]) {
+    SET_ASIDE.with(|s| s.borrow_mut().retain(|c| c.ml_dsa_vk_bytes != vk));
 }
 
 /// Whether the contact with signing key `vk` was removed on this page.
@@ -764,6 +788,7 @@ pub fn remove_contact(alias: &str) {
     let Some(vk) = removed else {
         return;
     };
+    forget_set_aside(&vk);
     REMOVED.with(|r| r.borrow_mut().insert(vk));
     give_name_back(alias);
     bump_address_book_gen();
@@ -1211,6 +1236,7 @@ pub fn clear_for_test() {
     ADDRESS_BOOK.with(|ab| ab.borrow_mut().clear());
     RELABELLED.with(|r| r.borrow_mut().clear());
     REMOVED.with(|r| r.borrow_mut().clear());
+    SET_ASIDE.with(|s| s.borrow_mut().clear());
     bump_address_book_gen();
 }
 
@@ -1913,6 +1939,13 @@ mod tests {
         assert_eq!(entry_is_own("own-card"), None);
         assert_eq!(entry_is_own("own-bob"), Some(false), "others stay");
         assert!(was_removed(&me.ml_dsa_vk_bytes()));
+        let names = || -> Vec<String> {
+            contacts_set_aside()
+                .iter()
+                .map(|c| c.local_alias.to_string())
+                .collect()
+        };
+        assert_eq!(names(), ["own-card"], "the user can still delete it");
 
         // The same under the identity's own name: it leaves no label behind
         // that would make the name ambiguous.
@@ -1938,6 +1971,10 @@ mod tests {
         assert_eq!(all_contacts().len(), 2);
         register_identity(&me);
         assert!(all_contacts().is_empty());
+        assert_eq!(names(), ["own-card"], "they share one stored record");
+        // It is an ordinary contact's key once the identity is gone.
+        remove_own_identity(&me);
+        assert!(names().is_empty());
         reset_address_book();
     }
 

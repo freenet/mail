@@ -212,7 +212,7 @@ impl Added {
         }
         if self.rejected > 0 {
             texts.push(format!(
-                "{} stored contact(s) couldn't be shown (they carry the key of one of your identities).",
+                "{} stored contact(s) can't be used, because they carry the key of one of your identities. You can remove them in Contacts.",
                 self.rejected
             ));
         }
@@ -234,8 +234,8 @@ fn add_loaded(contacts: Vec<Contact>) -> Added {
         .filter(|c| !address_book::shows(c) && !address_book::was_removed(&c.ml_dsa_vk_bytes))
         .partition(|c| address_book::is_own_signing_key(&c.ml_dsa_vk_bytes));
     added.rejected = own.len();
-    for contact in &own {
-        address_book::note_refused(&contact.ml_dsa_vk_bytes);
+    for contact in own {
+        address_book::set_aside(contact);
     }
     // A contact already shown under one of the names gives it up too, or mail
     // to that name would go to whichever contact came first.
@@ -413,6 +413,17 @@ pub(crate) fn rename(contact: &Contact, new: &str) -> Result<(), String> {
 fn rename_with(contact: &Contact, new: &str, persist: impl FnOnce(Contact)) -> Result<(), String> {
     persist(super::address_book::rename_contact(contact, new)?);
     Ok(())
+}
+
+/// Delete the stored record of a contact that carries an identity's own key
+/// (`address_book::contacts_set_aside`). The identity is stored apart from it.
+pub(crate) fn remove_set_aside(contact: &Contact) {
+    super::address_book::forget_set_aside(&contact.ml_dsa_vk_bytes);
+    remove_in_background(
+        contact.local_alias.to_string(),
+        contact.ml_dsa_vk_bytes.clone(),
+    );
+    redraw();
 }
 
 /// The label a stored contact is shown under when its alias clashes:
@@ -768,7 +779,13 @@ mod tests {
         assert!(added.clashed.is_empty());
         assert!(!address_book::is_ambiguous_name("me"));
         // The user is told once, not at every load.
-        assert!(add_loaded(vec![own]).notices().is_empty());
+        assert!(add_loaded(vec![own.clone()]).notices().is_empty());
+        assert_eq!(address_book::contacts_set_aside(), [own.clone()]);
+        // Deleted by the user, it does not come back with a load that read it
+        // before.
+        address_book::forget_set_aside(&own.ml_dsa_vk_bytes);
+        add_loaded(vec![own]);
+        assert!(address_book::contacts_set_aside().is_empty());
         address_book::clear_for_test();
     }
 

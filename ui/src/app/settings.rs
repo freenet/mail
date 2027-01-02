@@ -20,7 +20,7 @@ use freenet_mail_wire_v1::local_state::{
 
 use crate::app::User;
 use crate::app::address_book;
-use crate::app::contact_rename::{RenameContactForm, Renaming, rename_label};
+use crate::app::contact_rename::{ContactsSetAside, RenameContactForm, Renaming, rename_label};
 use crate::app::menu;
 use crate::local_state;
 use crate::testid;
@@ -1277,6 +1277,12 @@ fn ScrContacts() -> Element {
                     }
                 }
                 div { class: "fm-contact-list",
+                    ContactsSetAside {
+                        contacts: address_book::contacts_set_aside(),
+                        row_class: "fm-contact-row",
+                        name_class: "fm-contact-name",
+                        button_class: "fm-btn-secondary",
+                    }
                     if contacts.is_empty() {
                         div { style: "padding: 24px 16px; color: var(--ink3); text-align: center;",
                             if needle.is_empty() {

@@ -1223,14 +1223,14 @@ test.describe("Import contact verify-check (#52)", () => {
     await save.click();
     await expect(listed.filter({ hasText: "rob-test" })).toBeVisible();
     await expect(listed.filter({ hasText: "robert-test" })).toHaveCount(0);
-    await closeSettings(page);
+    await page.locator('[data-testid="fm-settings-back"]').click();
 
     // Compose knows the contact by the new name only.
     await openCompose(page);
     const to = page.locator('[data-testid="fm-compose-sheet"] input[placeholder="alias or address"]');
     await to.fill("rob-test");
     const badge = page.locator('[data-testid="compose-recipient-badge-label"]');
-    await expect(badge).toContainText("verified");
+    await expect(badge).toHaveText("verified");
     await to.fill("bob-test");
     await expect(badge).toHaveCount(0);
   });

@@ -640,6 +640,66 @@ test.describe("Inbox v2 (offline)", () => {
     expect(errors).toEqual([]);
   });
 
+  // A contact that carries the key of one of your identities is no contact any
+  // more, but it stays stored, and the user is warned at each load until it is
+  // removed.
+  test("a contact that turns out to be your own identity can be removed", async ({ page }) => {
+    const errors = watchConsole(page);
+    await page.goto("/");
+    await waitForApp(page);
+    await createIdentity(page, "hal");
+    await selectIdentity(page, "hal");
+    await myAddress(page);
+    await openNav(page);
+    await page.locator(tid(TID.fmLogout)).click();
+    const row = page.locator(`${tid(TID.fmIdRow)}[data-alias="hal"]`);
+    await row.locator(tid(TID.fmIdShare)).click();
+    const modal = page.locator(tid(TID.fmShareModal));
+    const share = (await modal.getAttribute("data-share-text")) ?? "";
+    await modal.locator(".modal-x").dispatchEvent("click");
+    await row.locator(tid(TID.fmIdBackup)).click();
+    const backup = page.locator(tid(TID.fmBackupModal));
+    await backup.locator(tid(TID.fmBackupReveal)).click();
+    const key = (await backup.locator(tid(TID.fmBackupKey)).innerText()).replace(/\s/g, "");
+    expect(key).toMatch(/^fmail-key-1:/);
+    await backup.getByRole("button", { name: "Close", exact: true }).click();
+    await row.locator(tid(TID.fmIdDelete)).click();
+    await page.locator(tid(TID.fmDeleteConfirmInput)).fill("hal");
+    await page.locator(tid(TID.fmDeleteConfirmSubmit)).click();
+    await expect(row).toHaveCount(0);
+
+    await page.locator(tid(TID.fmContactImport)).click();
+    const form = page.locator(tid(TID.fmImportContactModal));
+    await form.locator("textarea").fill(share);
+    await form.locator("#import-alias-input").fill("hal-card");
+    await form.locator(tid(TID.fmImportSubmit)).click();
+    const contact = page.locator('[data-testid="contact-row"][data-alias="hal-card"]');
+    await expect(contact).toBeVisible();
+
+    await page.locator(tid(TID.fmIdRestore)).click();
+    await page.locator(tid(TID.fmRestorePaste)).fill(key);
+    await page.locator(tid(TID.fmRestoreAlias)).fill("hal");
+    await page.locator(tid(TID.fmRestoreSubmit)).click();
+    await expect(row).toBeVisible({ timeout: 30_000 });
+    await expect(contact).toHaveCount(0);
+    const aside = page.locator(tid(TID.fmContactSetAside));
+    await expect(aside).toContainText("hal-card");
+
+    // Settings, Contacts lists it too. Removing it leaves the identity alone.
+    await selectIdentity(page, "hal");
+    await openNav(page);
+    await page.locator('[data-testid="fm-sidebar-contacts"]').click();
+    await expect(aside).toContainText("hal-card");
+    await aside.getByRole("button", { name: "Remove contact hal-card" }).click();
+    await expect(aside).toHaveCount(0);
+    await closeSettings(page);
+    await openNav(page);
+    await page.locator(tid(TID.fmLogout)).click();
+    await expect(row).toBeVisible();
+    await expect(aside).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
   test("without the fixture there is no such warning", async ({ page }) => {
     await page.goto("/");
     await waitForApp(page);
