@@ -41,10 +41,9 @@ concurrency:
 
 jobs:
   e2e-background:
-    # ubicloud-standard-8 — full Freenet network + dx build + headed
-    # browser. The free tier's 2 cores struggle with the parallel build
-    # and frequently push the run past the timeout.
-    runs-on: ubicloud-standard-8
+    # The free runner (this repo is public, so it has 4 cores, not the 2
+    # that once pushed this job past its timeout).
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7

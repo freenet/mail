@@ -98,10 +98,10 @@ jobs:
       # The guard mutations are local cargo tests against mutated copies of
       # this tree with a pinned toolchain and a pinned fdev, so a nightly run
       # on a commit that already passed a full run re-tests the same code.
-      # From 2026-11-05 every nightly re-ran addb776 at about $2 each
-      # (freenet/freenet-core#6244). A scheduled run therefore skips the guard
-      # shards when this workflow already succeeded on this exact SHA as a
-      # push, schedule or workflow_dispatch run. Push and dispatch runs always
+      # From 2026-11-05 every nightly re-ran addb776, at about $2 each on the
+      # paid runners of the time (freenet/freenet-core#6244). A scheduled run
+      # therefore skips the guard shards when this workflow already succeeded
+      # on this exact SHA as a push, schedule or workflow_dispatch run. Push and dispatch runs always
       # run every guard; a scheduled success counts only because it either ran
       # every guard or was itself skipped on the strength of an earlier full
       # run, so every chain of skips starts at a real full run. Pull-request
@@ -110,9 +110,9 @@ jobs:
       # repeat sample of each guard, which was the only place a
       # nondeterministic guard could show up. The setup the shards share with
       # drift-checks (fdev download, cbor2, b3sum) still runs every night in
-      # drift-checks, a cheap (about $0.02) deliberate repeat; the next push or
-      # PR runs the shards again. Each shard leg still starts a runner and
-      # checks out before its gate skips, a few cents a night.
+      # drift-checks, a cheap deliberate repeat; the next push or PR runs the
+      # shards again. Each shard leg still starts a runner and checks out
+      # before its gate skips.
       # Fail-closed: if the lookup fails, the guards run. The skip is pinned
       # to `schedule` by scripts/check-guard-shards.sh.
       - name: Skip the nightly guards on an already-verified commit
@@ -155,9 +155,10 @@ jobs:
     # `!cancelled()` rather than `always()`: still runs when `changes`
     # failed, but not on a run that was cancelled outright.
     if: ${{ !cancelled() && needs.changes.outputs.relevant != 'false' }}
-    # ubicloud-standard-8: the container contract byte-equality step
-    # below is a full wasm32 release compile.
-    runs-on: ubicloud-standard-8
+    # The free runner (this repo is public). It is native linux/amd64 and
+    # checks out at the same path as the runner that built container.wasm,
+    # which the byte-equality step below depends on.
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -360,7 +361,7 @@ jobs:
       # container.wasm so an operator can download it, recompute the
       # contract id, and commit the canonical CI-built snapshot. Local
       # docker amd64 emulation (qemu) produces different bytes from
-      # native ubicloud amd64 — only CI bytes are canonical.
+      # CI's native amd64, so only CI bytes are canonical.
       - name: Upload rebuilt container.wasm on drift
         if: failure() && steps.facade-verify.conclusion == 'failure'
         uses: actions/upload-artifact@v7
@@ -404,10 +405,13 @@ jobs:
   # catch (the release guard's tests count as one guard) and requires each
   # to fail. A shard that runs no guard fails. `check-drift` below waits
   # for every shard. check-guard-shards.sh reads the count from this matrix.
+  # The free runner: eight shards of paid machines were this repo's largest CI
+  # cost. Its 4 cores are enough because a delegate guard runs only the tests
+  # it names (see `guard` in check-guards-fail.sh).
   guard-shards:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.relevant != 'false' }}
-    runs-on: ubicloud-standard-8
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false

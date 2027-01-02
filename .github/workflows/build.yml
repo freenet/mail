@@ -23,11 +23,8 @@ concurrency:
 
 jobs:
   build-and-test:
-    # ubicloud-standard-8 mirrors freenet-core's CI runner choice for the
-    # heavy Rust + WASM compile path. ~3× faster wall-clock vs the free
-    # ubuntu-latest tier (which queues unpredictably and lacks the cores
-    # to parallelise the workspace build).
-    runs-on: ubicloud-standard-8
+    # The free runner (this repo is public, so it has 4 cores).
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -165,7 +162,7 @@ jobs:
         run: scripts/check-release-scrub_test.sh
 
   ui-playwright-tests:
-    runs-on: ubicloud-standard-8
+    runs-on: ubuntu-latest
     needs: build-and-test
     steps:
       - uses: actions/checkout@v7
@@ -243,10 +240,10 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           # `npx playwright install-deps chromium` runs `apt-get update`
-          # before installing, and ubicloud's apt mirror routinely hangs
-          # 10min+ on the update phase, blowing past any reasonable
-          # timeout. Bypass it by installing the chromium package list
-          # directly — package names extracted from
+          # before installing, and the apt mirror of the paid runner this job
+          # used to have routinely hung 10min+ on the update phase. Bypass
+          # it by installing the chromium package list directly, with the
+          # package names extracted from
           # node_modules/playwright-core/lib/server/registry/nativeDeps.js
           # (Playwright 1.59.x). If Playwright bumps the list we'll catch
           # it in the cache-miss path which still uses install-deps.
