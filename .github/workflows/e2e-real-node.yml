@@ -38,8 +38,9 @@ concurrency:
 jobs:
   e2e-real-node:
     # The free runner (this repo is public, so it has 4 cores, not the 2
-    # that once pushed this job past its timeout).
-    runs-on: ubuntu-latest
+    # that once pushed this job past its timeout). Not ubuntu-latest: the
+    # pinned Playwright cannot install Chromium on 26.04.
+    runs-on: ubuntu-24.04
     # Three suites, each with its own build. The inbox v2 one can wait 18 more
     # minutes for a wake-up before it fails.
     timeout-minutes: 75

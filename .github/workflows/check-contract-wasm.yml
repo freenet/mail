@@ -101,11 +101,12 @@ jobs:
       # From 2026-11-05 every nightly re-ran addb776, at about $2 each on the
       # paid runners of the time (freenet/freenet-core#6244). A scheduled run
       # therefore skips the guard shards when this workflow already succeeded
-      # on this exact SHA as a push, schedule or workflow_dispatch run. Push and dispatch runs always
-      # run every guard; a scheduled success counts only because it either ran
-      # every guard or was itself skipped on the strength of an earlier full
-      # run, so every chain of skips starts at a real full run. Pull-request
-      # successes do not count: they ran a selection.
+      # on this exact SHA as a push, schedule or workflow_dispatch run. Push
+      # and dispatch runs always run every guard; a scheduled success counts
+      # only because it either ran every guard or was itself skipped on the
+      # strength of an earlier full run, so every chain of skips starts at a
+      # real full run. Pull-request successes do not count: they ran a
+      # selection.
       # What a skipped nightly gives up on an unchanged commit is the nightly
       # repeat sample of each guard, which was the only place a
       # nondeterministic guard could show up. The setup the shards share with
@@ -157,8 +158,9 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.relevant != 'false' }}
     # The free runner (this repo is public). It is native linux/amd64 and
     # checks out at the same path as the runner that built container.wasm,
-    # which the byte-equality step below depends on.
-    runs-on: ubuntu-latest
+    # which the byte-equality step below depends on. Why 24.04: see
+    # build-and-test in build.yml.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -407,11 +409,12 @@ jobs:
   # for every shard. check-guard-shards.sh reads the count from this matrix.
   # The free runner: eight shards of paid machines were this repo's largest CI
   # cost. Its 4 cores are enough because a delegate guard runs only the tests
-  # it names (see `guard` in check-guards-fail.sh).
+  # it names (see `guard` in check-guards-fail.sh). Why 24.04: see
+  # build-and-test in build.yml.
   guard-shards:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.relevant != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
