@@ -983,11 +983,9 @@ pub(crate) fn sent_recipient(to: &str, recorded: &str) -> String {
     if crate::address::parse_address(recorded).is_ok() {
         return recorded.to_string();
     }
-    // Words name nobody here: whoever has the name now is someone else.
-    match lookup(to) {
-        Some(_) => String::new(),
-        None => to.to_string(),
-    }
+    // Words that name nobody here: the name is someone else's, or can be by the
+    // time this is sent. The user chooses.
+    String::new()
 }
 
 /// Resolve an alias to a `Recipient`.  Walks both own identities and contacts.
@@ -2154,7 +2152,7 @@ mod tests {
         remove_contact("sr-robert");
         assert_eq!(sent_recipient("sr-bob", &recorded[0]), recorded[0]);
         assert_eq!(sent_recipient("sr-bob", &recorded[1]), "");
-        assert_eq!(sent_recipient("sr-gone", &recorded[1]), "sr-gone");
+        assert_eq!(sent_recipient("sr-gone", &recorded[1]), "");
         assert_eq!(sent_recipient("sr-bob", ""), "sr-bob", "nothing recorded");
         reset_address_book();
     }
