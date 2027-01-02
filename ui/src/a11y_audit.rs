@@ -58,6 +58,10 @@ const AUDITED_UI_SOURCES: &[(&str, &str)] = &[
         include_str!("app/backup_token.rs"),
     ),
     (
+        "ui/src/app/contact_rename.rs",
+        include_str!("app/contact_rename.rs"),
+    ),
+    (
         "ui/src/app/contact_store.rs",
         include_str!("app/contact_store.rs"),
     ),

@@ -269,7 +269,8 @@ thread_local! {
     )>> = const { RefCell::new(None) };
 
     /// Generation counter bumped by every `ADDRESS_BOOK` mutator
-    /// (`register_identity`, `insert_contact`, `remove_contact`). The cache
+    /// (`register_identity`, `insert_contact`, `rename_contact`,
+    /// `remove_contact`). The cache
     /// stores the gen it was built at and rebuilds when it falls behind. Kept
     /// module-internal rather than piggy-backing on `AddressBookGen` because
     /// some writers (own-identity register, offline seed) don't bump that
@@ -284,9 +285,14 @@ thread_local! {
 
     /// The signing keys of contacts removed on this page. A load can read a
     /// contact before its removal is stored, and must not bring it back. Also
-    /// those a load refused ([`note_refused`]), so that the user is told once.
+    /// those set aside ([`set_aside`]), so that the user is told once.
     static REMOVED: RefCell<std::collections::HashSet<Vec<u8>>> =
         RefCell::new(std::collections::HashSet::new());
+
+    /// Stored contacts that carry the signing key of one of the user's own
+    /// identities. Mail is never addressed by them, so they are no entries of
+    /// the address book; they are kept only for the user to delete.
+    static SET_ASIDE: RefCell<Vec<Contact>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Record that the contact now shown as `label` lost the alias `original`.
@@ -525,13 +531,18 @@ pub fn register_identity(identity: &Identity) {
     let mut own_cards = false;
     // Looked up afresh each time: removing one can give another its name back.
     while let Some(card) = contact_by_vk(&vk) {
+        let name = given_name(&card.local_alias);
         remove_contact(&card.local_alias);
+        set_aside(Contact {
+            local_alias: name,
+            ..card
+        });
         own_cards = true;
     }
     if own_cards {
         crate::toast::push_toast_detached(
             format!(
-                "A contact carries the key of your identity \"{}\", so it isn't shown in Contacts.",
+                "A contact carries the key of your identity \"{}\", so it can't be used as a contact. You can remove it in Contacts.",
                 identity.alias
             ),
             crate::toast::ToastLevel::Warning,
@@ -579,21 +590,39 @@ pub fn load_contact(contact: Contact) -> Result<(), String> {
     insert(contact, true)
 }
 
+/// Whether `a` and `b` are the same contact: both keys, whatever the name.
+pub(crate) fn same_contact(a: &Contact, b: &Contact) -> bool {
+    a.ml_dsa_vk_bytes == b.ml_dsa_vk_bytes && a.ml_kem_ek_bytes == b.ml_kem_ek_bytes
+}
+
 /// Whether this very contact (both keys) is shown, under any name.
 pub(crate) fn shows(contact: &Contact) -> bool {
     ADDRESS_BOOK.with(|ab| {
-        ab.borrow().values().any(|e| {
-            matches!(e, Entry::Contact(c) if c.ml_dsa_vk_bytes == contact.ml_dsa_vk_bytes
-                && c.ml_kem_ek_bytes == contact.ml_kem_ek_bytes)
-        })
+        ab.borrow()
+            .values()
+            .any(|e| matches!(e, Entry::Contact(c) if same_contact(c, contact)))
     })
 }
 
-/// A load refused the contact with signing key `vk` and said so: later loads
-/// on this page pass it over, as they do a removed one.
-#[cfg(any(test, feature = "use-node", feature = "example-data"))]
-pub(crate) fn note_refused(vk: &[u8]) {
-    REMOVED.with(|r| r.borrow_mut().insert(vk.to_vec()));
+/// Keep `contact`, which carries an identity's own signing key, out of the
+/// address book, where the user can still delete it. Later loads on this page
+/// pass it over, as they do a removed one.
+pub(crate) fn set_aside(contact: Contact) {
+    forget_set_aside(&contact.ml_dsa_vk_bytes);
+    REMOVED.with(|r| r.borrow_mut().insert(contact.ml_dsa_vk_bytes.clone()));
+    SET_ASIDE.with(|s| s.borrow_mut().push(contact));
+}
+
+/// The contacts set aside, while the identity whose key they carry is there.
+pub(crate) fn contacts_set_aside() -> Vec<Contact> {
+    let mut contacts = SET_ASIDE.with(|s| s.borrow().clone());
+    contacts.retain(|c| is_own_signing_key(&c.ml_dsa_vk_bytes));
+    contacts
+}
+
+/// The stored record for signing key `vk` is deleted: it is no longer listed.
+pub(crate) fn forget_set_aside(vk: &[u8]) {
+    SET_ASIDE.with(|s| s.borrow_mut().retain(|c| c.ml_dsa_vk_bytes != vk));
 }
 
 /// Whether the contact with signing key `vk` was removed on this page.
@@ -687,7 +716,7 @@ fn insert(contact: Contact, keep_shared_signing_key: bool) -> Result<(), String>
                             && *alias != *contact.local_alias =>
                     {
                         return Err(format!(
-                            "this contact is already in your address book as \"{alias}\"; update that entry instead"
+                            "this contact is already in your address book as \"{alias}\"; to change its name, rename it in Contacts"
                         ));
                     }
                     _ => {}
@@ -745,10 +774,7 @@ pub fn persist_after_removal(vk: &[u8]) -> PersistAfterRemoval {
 /// Remove a contact by alias.  No-op if the alias does not exist or is an
 /// own identity (own identities are never removed via this path).
 ///
-/// Removing one of two contacts that clashed on a name leaves the name
-/// unambiguous: if exactly one contact is still shown under a clash label
-/// for it and nothing holds the bare name, that contact gets it back, as it
-/// would on the next load.
+/// The name it had may go back to another contact (see [`give_name_back`]).
 pub fn remove_contact(alias: &str) {
     let removed = ADDRESS_BOOK.with(|ab| {
         let mut ab = ab.borrow_mut();
@@ -762,24 +788,92 @@ pub fn remove_contact(alias: &str) {
     let Some(vk) = removed else {
         return;
     };
+    forget_set_aside(&vk);
     REMOVED.with(|r| r.borrow_mut().insert(vk));
-    let original = RELABELLED.with(|r| r.borrow_mut().remove(alias));
-    if let Some(original) = original
-        && let [last] = relabelled_from(&original).as_slice()
-    {
-        ADDRESS_BOOK.with(|ab| {
-            let mut ab = ab.borrow_mut();
-            if ab.contains_key(original.as_ref()) {
-                return;
-            }
-            if let Some(Entry::Contact(mut c)) = ab.remove(last.as_str()) {
-                c.local_alias = original.clone();
-                ab.insert(original.to_string(), Entry::Contact(c));
-                RELABELLED.with(|r| r.borrow_mut().remove(last.as_str()));
-            }
+    give_name_back(alias);
+    bump_address_book_gen();
+}
+
+/// The entry shown as `label` is gone from under it. When it was one of two
+/// contacts that clashed on a name, the name is unambiguous now: if exactly
+/// one contact is still shown under a clash label for it and nothing holds the
+/// bare name, that contact gets it back, as it would on the next load.
+fn give_name_back(label: &str) {
+    let name = given_name(label);
+    RELABELLED.with(|r| r.borrow_mut().remove(label));
+    let [last] = &relabelled_from(&name)[..] else {
+        return;
+    };
+    ADDRESS_BOOK.with(|ab| {
+        let mut ab = ab.borrow_mut();
+        if ab.contains_key(name.as_ref()) {
+            return;
+        }
+        if let Some(Entry::Contact(mut c)) = ab.remove(last) {
+            c.local_alias = name.clone();
+            ab.insert(name.to_string(), Entry::Contact(c));
+            RELABELLED.with(|r| r.borrow_mut().remove(last));
+        }
+    });
+}
+
+/// Give `contact` the name `new`, and return it as it is now shown. It is found
+/// by its keys: its name may have changed since the editor was opened. Refuses a
+/// name that would not stand for this contact alone. The name it had may go back
+/// to another contact (see [`give_name_back`]).
+pub(crate) fn rename_contact(contact: &Contact, new: &str) -> Result<Contact, String> {
+    let new = new.trim();
+    if new.is_empty() {
+        return Err("The name cannot be empty.".into());
+    }
+    let mut renamed = all_contacts()
+        .into_iter()
+        .find(|c| same_contact(c, contact))
+        .ok_or("This contact is no longer in your address book.")?;
+    // The two share one stored record: saving this one would replace the other.
+    if key_conflict(&renamed.ml_dsa_vk_bytes) {
+        return Err(
+            "Another contact has the same signing key, so one of the two may be forged. Remove the wrong one first."
+                .into(),
+        );
+    }
+    let old = renamed.local_alias.clone();
+    // The user may keep the clash label it is shown under: that is then its
+    // name, and the clash is over.
+    if *old == *new && !is_relabelled(&old) {
+        return Ok(renamed);
+    }
+    // The To field reads these as the address they spell, not as a name.
+    if crate::address::parse_recipient(new).is_ok() {
+        return Err("That is an address. Choose a name.".into());
+    }
+    if *old != *new && holds_label(new) {
+        return Err(if is_contact_name(new) {
+            format!("\"{new}\" is the name of another contact.")
+        } else {
+            format!("\"{new}\" is the name of one of your identities.")
         });
     }
+    if relabelled_from(new).iter().any(|label| **label != *old) {
+        return Err(format!(
+            "\"{new}\" is a name that other contacts share. Choose another."
+        ));
+    }
+    // A name the user took from the contact no longer finds it, not even as the
+    // one it suggested for itself ([`lookup`]).
+    let given = given_name(&old);
+    renamed
+        .suggested_alias
+        .take_if(|s| **s == *given || **s == *new);
+    renamed.local_alias = new.into();
+    ADDRESS_BOOK.with(|ab| {
+        let mut ab = ab.borrow_mut();
+        ab.remove(old.as_ref());
+        ab.insert(new.to_string(), Entry::Contact(renamed.clone()));
+    });
+    give_name_back(&old);
     bump_address_book_gen();
+    Ok(renamed)
 }
 
 /// Re-key an own identity's entry after a rename: drop the entry under its
@@ -865,6 +959,33 @@ fn entry_to_recipient(entry: &Entry) -> Recipient {
             }
         }
     }
+}
+
+/// What to put in the To field to write again to the recipient of a sent
+/// message, which was addressed as `to` and recorded who that was: their
+/// address, or for a message from v0.2.x all their fingerprint words. The name
+/// may be another contact's by now, so it is used only if nothing was recorded.
+pub(crate) fn sent_recipient(to: &str, recorded: &str) -> String {
+    if recorded.is_empty() {
+        return to.to_string();
+    }
+    let holder = ADDRESS_BOOK.with(|ab| {
+        ab.borrow().iter().find_map(|(name, entry)| {
+            let r = entry_to_recipient(entry);
+            let addr = freenet_mail_protocol::address::address_of(&r.ml_dsa_vk_bytes);
+            (crate::address::display(&addr.0) == recorded || r.fingerprint_full() == recorded)
+                .then(|| name.clone())
+        })
+    });
+    if let Some(name) = holder {
+        return name;
+    }
+    if crate::address::parse_address(recorded).is_ok() {
+        return recorded.to_string();
+    }
+    // Words that name nobody here: the name is someone else's, or can be by the
+    // time this is sent. The user chooses.
+    String::new()
 }
 
 /// Resolve an alias to a `Recipient`.  Walks both own identities and contacts.
@@ -1135,9 +1256,9 @@ pub fn contact_by_vk(vk_bytes: &[u8]) -> Option<Contact> {
 /// user compared: its name may have changed to a clash label since. `None`
 /// when it is no longer in the address book.
 pub(crate) fn mark_verified(opened: &Contact) -> Option<Contact> {
-    let mut contact = all_contacts().into_iter().find(|c| {
-        c.ml_dsa_vk_bytes == opened.ml_dsa_vk_bytes && c.ml_kem_ek_bytes == opened.ml_kem_ek_bytes
-    })?;
+    let mut contact = all_contacts()
+        .into_iter()
+        .find(|c| same_contact(c, opened))?;
     contact.verified = true;
     Some(contact)
 }
@@ -1154,6 +1275,7 @@ pub fn clear_for_test() {
     ADDRESS_BOOK.with(|ab| ab.borrow_mut().clear());
     RELABELLED.with(|r| r.borrow_mut().clear());
     REMOVED.with(|r| r.borrow_mut().clear());
+    SET_ASIDE.with(|s| s.borrow_mut().clear());
     bump_address_book_gen();
 }
 
@@ -1856,6 +1978,13 @@ mod tests {
         assert_eq!(entry_is_own("own-card"), None);
         assert_eq!(entry_is_own("own-bob"), Some(false), "others stay");
         assert!(was_removed(&me.ml_dsa_vk_bytes()));
+        let names = || -> Vec<String> {
+            contacts_set_aside()
+                .iter()
+                .map(|c| c.local_alias.to_string())
+                .collect()
+        };
+        assert_eq!(names(), ["own-card"], "the user can still delete it");
 
         // The same under the identity's own name: it leaves no label behind
         // that would make the name ambiguous.
@@ -1881,6 +2010,10 @@ mod tests {
         assert_eq!(all_contacts().len(), 2);
         register_identity(&me);
         assert!(all_contacts().is_empty());
+        assert_eq!(names(), ["own-card"], "they share one stored record");
+        // It is an ordinary contact's key once the identity is gone.
+        remove_own_identity(&me);
+        assert!(names().is_empty());
         reset_address_book();
     }
 
@@ -1905,6 +2038,145 @@ mod tests {
 
         remove_contact(&label);
         assert!(mark_verified(&opened).is_none());
+        reset_address_book();
+    }
+
+    /// An identity took the contact's name. The contact can be given another,
+    /// not the identity's, and once the identity is gone it can have its own
+    /// name back: only it was moved off that name.
+    #[test]
+    fn a_contact_moved_off_an_identitys_name_can_be_renamed() {
+        reset_address_book();
+        let opened = make_contact("rn-bob", 5, 6);
+        insert_contact(opened.clone()).unwrap();
+        let me = own_identity("rn-bob");
+        register_identity(&me);
+        let refusal = rename_contact(&opened, "rn-bob").unwrap_err();
+        assert!(refusal.contains("your identities"), "{refusal}");
+
+        let renamed = rename_contact(&opened, "rn-robert").unwrap();
+        assert_eq!(&*renamed.local_alias, "rn-robert");
+        assert_eq!(&*given_name("rn-robert"), "rn-robert");
+        assert!(!is_ambiguous_name("rn-bob"), "it is the identity's alone");
+        assert_eq!(entry_is_own("rn-bob"), Some(true));
+
+        reset_address_book();
+        insert_contact(opened.clone()).unwrap();
+        register_identity(&me);
+        remove_own_identity(&me);
+        rename_contact(&opened, "rn-bob").unwrap();
+        assert_eq!(entry_is_own("rn-bob"), Some(false));
+        assert!(!is_ambiguous_name("rn-bob"));
+        reset_address_book();
+    }
+
+    /// The editor starts with the clash label. Saving it as it is keeps it as
+    /// the contact's name, which settles the clash like any other name.
+    #[test]
+    fn a_clash_label_can_be_kept_as_the_name() {
+        reset_address_book();
+        let two = vec![make_contact("kl-bob", 1, 2), make_contact("kl-bob", 3, 4)];
+        let (two, _) = crate::app::contact_store::disambiguate(two, |_| false);
+        for c in &two {
+            load_contact(c.clone()).unwrap();
+        }
+        let label = two[0].local_alias.clone();
+        assert_eq!(rename_contact(&two[0], &label).unwrap().local_alias, label);
+        assert_eq!(given_name(&label), label, "what is stored");
+        let other = lookup("kl-bob").unwrap();
+        assert_eq!(other.ml_dsa_vk_bytes, two[1].ml_dsa_vk_bytes);
+        // An ordinary name saved as it is stays, and is not "taken".
+        assert!(rename_contact(&two[1], "kl-bob").is_ok());
+        assert_eq!(all_contacts().len(), 2);
+        reset_address_book();
+    }
+
+    /// A card from v0.2.x suggests a name for its owner, which finds the
+    /// contact too. Once the user has renamed it, that name does not.
+    #[test]
+    fn the_name_a_contact_was_renamed_from_no_longer_finds_it() {
+        reset_address_book();
+        let a = make_contact_suggested("sn-bob", Some("sn-bob"), 1, 2);
+        let b = make_contact("sn-bob", 3, 4);
+        let (two, _) = crate::app::contact_store::disambiguate(vec![a, b], |_| false);
+        for c in &two {
+            load_contact(c.clone()).unwrap();
+        }
+        for (c, name) in two.iter().zip(["sn-home", "sn-work"]) {
+            rename_contact(c, name).unwrap();
+        }
+        assert!(lookup("sn-bob").is_none());
+        // A suggested name the user never used for it still does.
+        reset_address_book();
+        let c = make_contact_suggested("sn-carol", Some("sn-caz"), 5, 6);
+        insert_contact(c.clone()).unwrap();
+        rename_contact(&c, "sn-caroline").unwrap();
+        assert!(lookup("sn-caz").is_some());
+        reset_address_book();
+    }
+
+    /// The To field reads an address as an address, so as a name it would send
+    /// mail to someone else or to nobody.
+    #[test]
+    fn an_address_is_refused_as_a_name() {
+        reset_address_book();
+        let bob = make_contact("ad-bob", 1, 2);
+        insert_contact(bob.clone()).unwrap();
+        let addr = crate::address::display(&[7; 24]);
+        let legacy = bs58::encode([7u8; 32]).into_string();
+        for name in [addr.clone(), format!("carol@{addr}"), legacy] {
+            let refusal = rename_contact(&bob, &name).unwrap_err();
+            assert!(refusal.contains("address"), "{name}: {refusal}");
+        }
+        rename_contact(&bob, "Bob (work) @ home").unwrap();
+        reset_address_book();
+    }
+
+    /// Reply and Resend on a sent message write to whoever it went to, though
+    /// the name it was addressed by is another contact's now.
+    #[test]
+    fn a_sent_message_is_answered_to_its_recipient_after_a_rename() {
+        reset_address_book();
+        let (a, b) = (make_contact("sr-bob", 1, 2), make_contact("sr-b", 3, 4));
+        insert_contact(a.clone()).unwrap();
+        insert_contact(b.clone()).unwrap();
+        let addr = freenet_mail_protocol::address::address_of(&a.ml_dsa_vk_bytes);
+        let recorded = [crate::address::display(&addr.0), a.fingerprint_full()];
+        rename_contact(&a, "sr-robert").unwrap();
+        rename_contact(&b, "sr-bob").unwrap();
+        for r in &recorded {
+            assert_eq!(sent_recipient("sr-bob", r), "sr-robert");
+        }
+        // Not in the address book any more: their address still reaches them,
+        // but words do not, and the name is someone else's.
+        remove_contact("sr-robert");
+        assert_eq!(sent_recipient("sr-bob", &recorded[0]), recorded[0]);
+        assert_eq!(sent_recipient("sr-bob", &recorded[1]), "");
+        assert_eq!(sent_recipient("sr-gone", &recorded[1]), "");
+        assert_eq!(sent_recipient("sr-bob", ""), "sr-bob", "nothing recorded");
+        reset_address_book();
+    }
+
+    /// A third contact was given the name that two contacts had lost. Once it
+    /// gives the name up and one of the two is left, that one gets it back, as
+    /// the next load would do.
+    #[test]
+    fn renaming_the_holder_of_a_clashed_name_gives_it_to_the_last_contact_that_lost_it() {
+        reset_address_book();
+        let bob = make_contact("gb-bob", 1, 2);
+        insert_contact(bob.clone()).unwrap();
+        make_ambiguous("gb-bob");
+        let newer = make_contact("gb-bob", 3, 4);
+        insert_contact(newer.clone()).unwrap();
+        rename_contact(&newer, "gb-new").unwrap();
+        assert_eq!(
+            lookup("gb-bob").unwrap().ml_dsa_vk_bytes,
+            bob.ml_dsa_vk_bytes
+        );
+        assert_eq!(
+            lookup("gb-new").unwrap().ml_dsa_vk_bytes,
+            newer.ml_dsa_vk_bytes
+        );
         reset_address_book();
     }
 

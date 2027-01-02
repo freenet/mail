@@ -26,6 +26,7 @@ use crate::{
 pub(crate) mod address_book;
 pub(crate) mod backup_panel;
 pub(crate) mod backup_token;
+pub(crate) mod contact_rename;
 // Offline builds keep contacts in memory only; they still compile this so
 // its tests run against the in-page delegate.
 #[cfg_attr(not(feature = "use-node"), allow(dead_code))]
@@ -5162,9 +5163,21 @@ fn OpenSentMessage(
             .unwrap_or_else(crate::local_state::new_thread_id),
     );
     let reply_excerpt = reply_excerpt(&body);
+    // Reply and Resend: to whoever the message went to, found at the click. The
+    // message can stay open behind Settings while the user renames contacts, and
+    // is not drawn again then.
+    let open_to_recipient = use_callback({
+        let (to, recorded) = (to.clone(), msg.recipient_fingerprint_full.clone());
+        move |prefill: menu::ComposePrefill| {
+            menu_selection.write().open_draft(menu::ComposePrefill {
+                to: address_book::sent_recipient(&to, &recorded),
+                ..prefill
+            });
+        }
+    });
     // Reply: same recipient, "Re: <subject>", thread continues.
     let reply_prefill = menu::ComposePrefill {
-        to: to.clone(),
+        to: String::new(),
         subject: format!("Re: {subject}"),
         body: String::new(),
         draft_id: None,
@@ -5186,7 +5199,7 @@ fn OpenSentMessage(
     };
     // Resend: identical fields, fresh draft id (a new send → new Sent row).
     let resend_prefill = menu::ComposePrefill {
-        to: to.clone(),
+        to: String::new(),
         subject: subject.clone(),
         body: body.clone(),
         draft_id: None,
@@ -5234,7 +5247,7 @@ fn OpenSentMessage(
                     class: "btn btn-primary",
                     "data-testid": testid::FM_SENT_REPLY,
                     onclick: move |_| {
-                        menu_selection.write().open_draft(reply_prefill.clone());
+                        open_to_recipient.call(reply_prefill.clone());
                     },
                     "Reply"
                 }
@@ -5250,7 +5263,7 @@ fn OpenSentMessage(
                     class: "btn btn-secondary",
                     "data-testid": testid::FM_SENT_RESEND,
                     onclick: move |_| {
-                        menu_selection.write().open_draft(resend_prefill.clone());
+                        open_to_recipient.call(resend_prefill.clone());
                     },
                     "Resend"
                 }

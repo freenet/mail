@@ -125,6 +125,10 @@
   "fmSettingsBack": "fm-settings-back",
   "fmSettingsNavItem": "fm-settings-nav-item",
 
+  "fmContactRename": "fm-contact-rename",
+  "fmContactRenameInput": "fm-contact-rename-input",
+  "fmContactRenameSubmit": "fm-contact-rename-submit",
+  "fmContactSetAside": "fm-contact-set-aside",
   "fmContactVerify": "fm-contact-verify",
   "fmVerifyContactModal": "fm-verify-contact-modal",
   "fmVerifyContactSubmit": "fm-verify-contact-submit",

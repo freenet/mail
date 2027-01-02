@@ -113,6 +113,8 @@
       .id-row { flex-wrap: wrap; gap: 12px; }
       .id-meta { flex: 1 1 100%; min-width: 0; }
       .id-actions { flex: 0 0 auto; margin-left: auto; }
+      .contact-row { flex-wrap: wrap; gap: 12px; }
+      .contact-name { flex: 1 1 100%; }
     }
   }
 }

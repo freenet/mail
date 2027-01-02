@@ -126,6 +126,10 @@ interface TestIds {
   fmImportContactModal: string;
   fmImportFp: string;
   fmImportSubmit: string;
+  fmContactRename: string;
+  fmContactRenameInput: string;
+  fmContactRenameSubmit: string;
+  fmContactSetAside: string;
   fmContactVerify: string;
   fmVerifyContactModal: string;
   fmVerifyContactSubmit: string;

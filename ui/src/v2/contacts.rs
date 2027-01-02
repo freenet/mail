@@ -29,7 +29,7 @@ use crate::mail_delegate::{call, ops, unexpected};
 /// Bumped when anything shown about contacts changes.
 pub(crate) static GEN: GlobalSignal<u64> = Signal::global(|| 0);
 
-fn bump() {
+pub(crate) fn bump() {
     if dioxus::core::Runtime::try_current().is_some() {
         *GEN.write() += 1;
     }

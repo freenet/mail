@@ -137,7 +137,6 @@ pub(crate) fn set_view(
     VIEW.with(|v| v.set(Some((login_controller, ab_gen))));
 }
 
-#[cfg(any(test, feature = "use-node", feature = "example-data"))]
 fn redraw() {
     use dioxus::prelude::{ReadableExt, WritableExt};
     if let Some((mut login_controller, mut ab_gen)) = VIEW.with(std::cell::Cell::get) {
@@ -213,7 +212,7 @@ impl Added {
         }
         if self.rejected > 0 {
             texts.push(format!(
-                "{} stored contact(s) couldn't be shown (they carry the key of one of your identities).",
+                "{} stored contact(s) can't be used, because they carry the key of one of your identities. You can remove them in Contacts.",
                 self.rejected
             ));
         }
@@ -235,8 +234,8 @@ fn add_loaded(contacts: Vec<Contact>) -> Added {
         .filter(|c| !address_book::shows(c) && !address_book::was_removed(&c.ml_dsa_vk_bytes))
         .partition(|c| address_book::is_own_signing_key(&c.ml_dsa_vk_bytes));
     added.rejected = own.len();
-    for contact in &own {
-        address_book::note_refused(&contact.ml_dsa_vk_bytes);
+    for contact in own {
+        address_book::set_aside(contact);
     }
     // A contact already shown under one of the names gives it up too, or mail
     // to that name would go to whichever contact came first.
@@ -400,6 +399,35 @@ fn accept_with(contact: Contact, persist: impl FnOnce(Contact)) -> Result<(), St
     super::address_book::insert_contact(contact.clone())?;
     persist(contact);
     Ok(())
+}
+
+/// Rename `contact` in the address book and store it. A refusal (a name that is
+/// taken, say) is for the user to read, and changes nothing.
+pub(crate) fn rename(contact: &Contact, new: &str) -> Result<(), String> {
+    rename_with(contact, new, save_in_background)?;
+    redraw();
+    crate::v2::contacts::bump();
+    Ok(())
+}
+
+fn rename_with(contact: &Contact, new: &str, persist: impl FnOnce(Contact)) -> Result<(), String> {
+    persist(super::address_book::rename_contact(contact, new)?);
+    Ok(())
+}
+
+/// Delete the stored record of a contact that carries an identity's own key
+/// (`address_book::contacts_set_aside`). The identity is stored apart from it.
+pub(crate) fn remove_set_aside(contact: &Contact) {
+    remove_set_aside_with(contact, remove_in_background);
+    redraw();
+}
+
+fn remove_set_aside_with(contact: &Contact, delete: impl FnOnce(String, Vec<u8>)) {
+    super::address_book::forget_set_aside(&contact.ml_dsa_vk_bytes);
+    delete(
+        contact.local_alias.to_string(),
+        contact.ml_dsa_vk_bytes.clone(),
+    );
 }
 
 /// The label a stored contact is shown under when its alias clashes:
@@ -755,7 +783,15 @@ mod tests {
         assert!(added.clashed.is_empty());
         assert!(!address_book::is_ambiguous_name("me"));
         // The user is told once, not at every load.
-        assert!(add_loaded(vec![own]).notices().is_empty());
+        assert!(add_loaded(vec![own.clone()]).notices().is_empty());
+        assert_eq!(address_book::contacts_set_aside(), [own.clone()]);
+        // Deleted by the user, its record goes, and a load that read it before
+        // does not bring it back.
+        let mut deleted = None;
+        remove_set_aside_with(&own, |_, vk| deleted = Some(vk));
+        assert_eq!(deleted.as_ref(), Some(&own.ml_dsa_vk_bytes));
+        add_loaded(vec![own]);
+        assert!(address_book::contacts_set_aside().is_empty());
         address_book::clear_for_test();
     }
 
@@ -1071,6 +1107,79 @@ mod tests {
         for c in [&a, &b] {
             block_on(remove(&c.ml_dsa_vk_bytes)).unwrap();
         }
+    }
+
+    /// What the clash warning asks for. Renaming one of two contacts named
+    /// "bob" gives the other its name back, at once and after a reload, and
+    /// neither loses its verification.
+    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
+    #[test]
+    fn renaming_one_of_two_contacts_with_a_name_settles_the_clash() {
+        use futures::executor::block_on;
+        let (a, b) = (named(0x96, "bob"), named(0x97, "bob"));
+        let stored = || -> Vec<Contact> {
+            let mut all = block_on(load_all()).unwrap();
+            all.retain(|c| [&a, &b].iter().any(|x| address_book::same_contact(x, c)));
+            all
+        };
+        for c in [&a, &b] {
+            block_on(save(c)).unwrap();
+        }
+        load_afresh(stored());
+        let shown = address_book::contact_by_vk(&a.ml_dsa_vk_bytes).unwrap();
+        assert_eq!(shown.local_alias, clash_label(&a));
+
+        rename_with(&shown, " robert ", |c| block_on(save(&c)).unwrap()).unwrap();
+        let settled = || {
+            assert_eq!(shown_names(), ["bob", "robert"]);
+            for (name, contact) in [("robert", &a), ("bob", &b)] {
+                let found = address_book::lookup(name).unwrap();
+                assert_eq!(found.ml_dsa_vk_bytes, contact.ml_dsa_vk_bytes, "{name}");
+                assert!(found.verified);
+            }
+            assert!(!address_book::is_ambiguous_name("bob"));
+        };
+        settled();
+        assert!(load_afresh(stored()).len() == 2);
+        settled();
+        address_book::clear_for_test();
+        for c in [&a, &b] {
+            block_on(remove(&c.ml_dsa_vk_bytes)).unwrap();
+        }
+    }
+
+    /// A refused rename changes nothing and stores nothing.
+    #[test]
+    fn a_refused_rename_changes_nothing() {
+        address_book::clear_for_test();
+        let (carol, dave) = (named(0x98, "carol"), named(0x99, "dave"));
+        let (bob, other_bob) = (named(0x9a, "bob"), named(0x9b, "bob"));
+        add_loaded(vec![carol.clone(), dave.clone(), bob, other_bob]);
+        let before = shown_names();
+        for (name, why) in [
+            ("  ", "empty"),
+            ("dave", "another contact"),
+            // Nobody is shown as "bob", and carol must not be: mail meant for
+            // either of them would go to her.
+            ("bob", "other contacts share"),
+        ] {
+            let refusal = rename_with(&carol, name, |_| panic!("stored")).unwrap_err();
+            assert!(refusal.contains(why), "{refusal}");
+        }
+        assert_eq!(shown_names(), before);
+
+        // Two contacts with one signing key share one stored record: saving
+        // one would replace the other.
+        let mut forged = named(0x98, "mallory");
+        forged.ml_kem_ek_bytes = vec![9; 1184];
+        address_book::load_contact(forged).unwrap();
+        let refusal = rename_with(&carol, "caroline", |_| panic!("stored")).unwrap_err();
+        assert!(refusal.contains("may be forged"), "{refusal}");
+
+        address_book::remove_contact("dave");
+        let refusal = rename_with(&dave, "david", |_| panic!("stored")).unwrap_err();
+        assert!(refusal.contains("no longer"), "{refusal}");
+        address_book::clear_for_test();
     }
 
     /// The name to store is settled when the save is queued: deleting the
