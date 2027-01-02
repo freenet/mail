@@ -838,10 +838,16 @@ pub(crate) fn rename_contact(contact: &Contact, new: &str) -> Result<Contact, St
         );
     }
     let old = renamed.local_alias.clone();
-    if *old == *new {
+    // The user may keep the clash label it is shown under: that is then its
+    // name, and the clash is over.
+    if *old == *new && !is_relabelled(&old) {
         return Ok(renamed);
     }
-    if holds_label(new) {
+    // The To field reads these as the address they spell, not as a name.
+    if crate::address::parse_recipient(new).is_ok() {
+        return Err("That is an address. Choose a name.".into());
+    }
+    if *old != *new && holds_label(new) {
         return Err(if is_contact_name(new) {
             format!("\"{new}\" is the name of another contact.")
         } else {
@@ -853,6 +859,12 @@ pub(crate) fn rename_contact(contact: &Contact, new: &str) -> Result<Contact, St
             "\"{new}\" is a name that other contacts share. Choose another."
         ));
     }
+    // A name the user took from the contact no longer finds it, not even as the
+    // one it suggested for itself ([`lookup`]).
+    let given = given_name(&old);
+    renamed
+        .suggested_alias
+        .take_if(|s| **s == *given || **s == *new);
     renamed.local_alias = new.into();
     ADDRESS_BOOK.with(|ab| {
         let mut ab = ab.borrow_mut();
@@ -946,6 +958,35 @@ fn entry_to_recipient(entry: &Entry) -> Recipient {
                 inbox_wasm_hash: c.inbox_wasm_hash.clone(),
             }
         }
+    }
+}
+
+/// What to put in the To field to write again to the recipient of a sent
+/// message, which was addressed as `to` and recorded who that was: their
+/// address, or for a message from v0.2.x all their fingerprint words. The name
+/// may be another contact's by now, so it is used only if nothing was recorded.
+pub(crate) fn sent_recipient(to: &str, recorded: &str) -> String {
+    if recorded.is_empty() {
+        return to.to_string();
+    }
+    let holder = ADDRESS_BOOK.with(|ab| {
+        ab.borrow().iter().find_map(|(name, entry)| {
+            let r = entry_to_recipient(entry);
+            let addr = freenet_mail_protocol::address::address_of(&r.ml_dsa_vk_bytes);
+            (crate::address::display(&addr.0) == recorded || r.fingerprint_full() == recorded)
+                .then(|| name.clone())
+        })
+    });
+    if let Some(name) = holder {
+        return name;
+    }
+    if crate::address::parse_address(recorded).is_ok() {
+        return recorded.to_string();
+    }
+    // Words name nobody here: whoever has the name now is someone else.
+    match lookup(to) {
+        Some(_) => String::new(),
+        None => to.to_string(),
     }
 }
 
@@ -2028,6 +2069,93 @@ mod tests {
         rename_contact(&opened, "rn-bob").unwrap();
         assert_eq!(entry_is_own("rn-bob"), Some(false));
         assert!(!is_ambiguous_name("rn-bob"));
+        reset_address_book();
+    }
+
+    /// The editor starts with the clash label. Saving it as it is keeps it as
+    /// the contact's name, which settles the clash like any other name.
+    #[test]
+    fn a_clash_label_can_be_kept_as_the_name() {
+        reset_address_book();
+        let two = vec![make_contact("kl-bob", 1, 2), make_contact("kl-bob", 3, 4)];
+        let (two, _) = crate::app::contact_store::disambiguate(two, |_| false);
+        for c in &two {
+            load_contact(c.clone()).unwrap();
+        }
+        let label = two[0].local_alias.clone();
+        assert_eq!(rename_contact(&two[0], &label).unwrap().local_alias, label);
+        assert_eq!(given_name(&label), label, "what is stored");
+        let other = lookup("kl-bob").unwrap();
+        assert_eq!(other.ml_dsa_vk_bytes, two[1].ml_dsa_vk_bytes);
+        // An ordinary name saved as it is stays, and is not "taken".
+        assert!(rename_contact(&two[1], "kl-bob").is_ok());
+        assert_eq!(all_contacts().len(), 2);
+        reset_address_book();
+    }
+
+    /// A card from v0.2.x suggests a name for its owner, which finds the
+    /// contact too. Once the user has renamed it, that name does not.
+    #[test]
+    fn the_name_a_contact_was_renamed_from_no_longer_finds_it() {
+        reset_address_book();
+        let a = make_contact_suggested("sn-bob", Some("sn-bob"), 1, 2);
+        let b = make_contact("sn-bob", 3, 4);
+        let (two, _) = crate::app::contact_store::disambiguate(vec![a, b], |_| false);
+        for c in &two {
+            load_contact(c.clone()).unwrap();
+        }
+        for (c, name) in two.iter().zip(["sn-home", "sn-work"]) {
+            rename_contact(c, name).unwrap();
+        }
+        assert!(lookup("sn-bob").is_none());
+        // A suggested name the user never used for it still does.
+        reset_address_book();
+        let c = make_contact_suggested("sn-carol", Some("sn-caz"), 5, 6);
+        insert_contact(c.clone()).unwrap();
+        rename_contact(&c, "sn-caroline").unwrap();
+        assert!(lookup("sn-caz").is_some());
+        reset_address_book();
+    }
+
+    /// The To field reads an address as an address, so as a name it would send
+    /// mail to someone else or to nobody.
+    #[test]
+    fn an_address_is_refused_as_a_name() {
+        reset_address_book();
+        let bob = make_contact("ad-bob", 1, 2);
+        insert_contact(bob.clone()).unwrap();
+        let addr = crate::address::display(&[7; 24]);
+        let legacy = bs58::encode([7u8; 32]).into_string();
+        for name in [addr.clone(), format!("carol@{addr}"), legacy] {
+            let refusal = rename_contact(&bob, &name).unwrap_err();
+            assert!(refusal.contains("address"), "{name}: {refusal}");
+        }
+        rename_contact(&bob, "Bob (work) @ home").unwrap();
+        reset_address_book();
+    }
+
+    /// Reply and Resend on a sent message write to whoever it went to, though
+    /// the name it was addressed by is another contact's now.
+    #[test]
+    fn a_sent_message_is_answered_to_its_recipient_after_a_rename() {
+        reset_address_book();
+        let (a, b) = (make_contact("sr-bob", 1, 2), make_contact("sr-b", 3, 4));
+        insert_contact(a.clone()).unwrap();
+        insert_contact(b.clone()).unwrap();
+        let addr = freenet_mail_protocol::address::address_of(&a.ml_dsa_vk_bytes);
+        let recorded = [crate::address::display(&addr.0), a.fingerprint_full()];
+        rename_contact(&a, "sr-robert").unwrap();
+        rename_contact(&b, "sr-bob").unwrap();
+        for r in &recorded {
+            assert_eq!(sent_recipient("sr-bob", r), "sr-robert");
+        }
+        // Not in the address book any more: their address still reaches them,
+        // but words do not, and the name is someone else's.
+        remove_contact("sr-robert");
+        assert_eq!(sent_recipient("sr-bob", &recorded[0]), recorded[0]);
+        assert_eq!(sent_recipient("sr-bob", &recorded[1]), "");
+        assert_eq!(sent_recipient("sr-gone", &recorded[1]), "sr-gone");
+        assert_eq!(sent_recipient("sr-bob", ""), "sr-bob", "nothing recorded");
         reset_address_book();
     }
 

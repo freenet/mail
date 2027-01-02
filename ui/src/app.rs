@@ -26,10 +26,10 @@ use crate::{
 pub(crate) mod address_book;
 pub(crate) mod backup_panel;
 pub(crate) mod backup_token;
+pub(crate) mod contact_rename;
 // Offline builds keep contacts in memory only; they still compile this so
 // its tests run against the in-page delegate.
 #[cfg_attr(not(feature = "use-node"), allow(dead_code))]
-pub(crate) mod contact_rename;
 pub(crate) mod contact_store;
 pub(crate) mod identity_store;
 pub(crate) mod login;
@@ -5164,8 +5164,9 @@ fn OpenSentMessage(
     );
     let reply_excerpt = reply_excerpt(&body);
     // Reply: same recipient, "Re: <subject>", thread continues.
+    let again_to = address_book::sent_recipient(&to, &msg.recipient_fingerprint_full);
     let reply_prefill = menu::ComposePrefill {
-        to: to.clone(),
+        to: again_to.clone(),
         subject: format!("Re: {subject}"),
         body: String::new(),
         draft_id: None,
@@ -5187,7 +5188,7 @@ fn OpenSentMessage(
     };
     // Resend: identical fields, fresh draft id (a new send → new Sent row).
     let resend_prefill = menu::ComposePrefill {
-        to: to.clone(),
+        to: again_to,
         subject: subject.clone(),
         body: body.clone(),
         draft_id: None,

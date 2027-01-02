@@ -42,11 +42,20 @@ pub(crate) fn RenameContactForm(
     cancel_class: &'static str,
     save_class: &'static str,
 ) -> Element {
+    let save = use_callback(move |()| {
+        let Some(now) = renaming.read().clone() else {
+            return;
+        };
+        let result = super::contact_store::rename(&now.contact, &now.draft);
+        renaming.set(result.err().map(|e| Renaming {
+            error: Some(e),
+            ..now
+        }));
+    });
     let Some(now) = renaming.read().clone() else {
         return rsx! {};
     };
     let edited = now.clone();
-    let saved = now.clone();
     rsx! {
         div { style: "flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0;",
             input {
@@ -55,6 +64,11 @@ pub(crate) fn RenameContactForm(
                 "aria-label": format!("New name for {}", now.contact.local_alias),
                 "data-testid": testid::FM_CONTACT_RENAME_INPUT,
                 value: "{now.draft}",
+                onkeydown: move |evt| {
+                    if evt.key() == Key::Enter {
+                        save.call(());
+                    }
+                },
                 oninput: move |evt| {
                     renaming.set(Some(Renaming { draft: evt.value(), ..edited.clone() }));
                 },
@@ -69,10 +83,7 @@ pub(crate) fn RenameContactForm(
                 r#type: "button",
                 class: save_class,
                 "data-testid": testid::FM_CONTACT_RENAME_SUBMIT,
-                onclick: move |_| {
-                    let result = super::contact_store::rename(&saved.contact, &saved.draft);
-                    renaming.set(result.err().map(|e| Renaming { error: Some(e), ..saved.clone() }));
-                },
+                onclick: move |_| save.call(()),
                 "Save"
             }
             if let Some(error) = &now.error {
@@ -94,8 +105,11 @@ pub(crate) fn ContactsSetAside(
 ) -> Element {
     rsx! {
         for contact in contacts {
-            div { class: row_class, "data-testid": testid::FM_CONTACT_SET_ASIDE,
-                div { class: name_class, style: "grid-column: 1 / 3;",
+            div {
+                class: row_class,
+                style: "display: flex; align-items: center; gap: 12px;",
+                "data-testid": testid::FM_CONTACT_SET_ASIDE,
+                div { class: name_class, style: "flex: 1; min-width: 0;",
                     span { "{contact.local_alias}" }
                     span { style: "display: block; font-size: 12.5px; color: var(--ink3);",
                         "Carries the key of one of your identities, so it can't be used as a contact."

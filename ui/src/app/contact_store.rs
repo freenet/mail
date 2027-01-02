@@ -418,12 +418,16 @@ fn rename_with(contact: &Contact, new: &str, persist: impl FnOnce(Contact)) -> R
 /// Delete the stored record of a contact that carries an identity's own key
 /// (`address_book::contacts_set_aside`). The identity is stored apart from it.
 pub(crate) fn remove_set_aside(contact: &Contact) {
+    remove_set_aside_with(contact, remove_in_background);
+    redraw();
+}
+
+fn remove_set_aside_with(contact: &Contact, delete: impl FnOnce(String, Vec<u8>)) {
     super::address_book::forget_set_aside(&contact.ml_dsa_vk_bytes);
-    remove_in_background(
+    delete(
         contact.local_alias.to_string(),
         contact.ml_dsa_vk_bytes.clone(),
     );
-    redraw();
 }
 
 /// The label a stored contact is shown under when its alias clashes:
@@ -781,9 +785,11 @@ mod tests {
         // The user is told once, not at every load.
         assert!(add_loaded(vec![own.clone()]).notices().is_empty());
         assert_eq!(address_book::contacts_set_aside(), [own.clone()]);
-        // Deleted by the user, it does not come back with a load that read it
-        // before.
-        address_book::forget_set_aside(&own.ml_dsa_vk_bytes);
+        // Deleted by the user, its record goes, and a load that read it before
+        // does not bring it back.
+        let mut deleted = None;
+        remove_set_aside_with(&own, |_, vk| deleted = Some(vk));
+        assert_eq!(deleted.as_ref(), Some(&own.ml_dsa_vk_bytes));
         add_loaded(vec![own]);
         assert!(address_book::contacts_set_aside().is_empty());
         address_book::clear_for_test();

@@ -637,6 +637,27 @@ test.describe("Inbox v2 (offline)", () => {
     for (const who of ["erin", "fay", "gus"]) {
       await expect(await send(page, who, `to ${who}`)).toHaveAttribute("data-delivered", "true");
     }
+
+    // Two of them change names. Resend still writes to the one it went to.
+    await openNav(page);
+    await page.locator('[data-testid="fm-sidebar-contacts"]').click();
+    for (const [from, to] of [
+      ["erin", "erin-old"],
+      ["gus", "erin"],
+    ]) {
+      await page.getByRole("button", { name: `Rename contact ${from}`, exact: true }).click();
+      await page.locator(tid(TID.fmContactRenameInput)).fill(to);
+      await page.locator(tid(TID.fmContactRenameSubmit)).click();
+      await expect(page.locator(tid(TID.fmContactRenameInput))).toHaveCount(0);
+    }
+    await closeSettings(page);
+    await openNav(page);
+    await page.locator(".nav-item", { hasText: "Sent" }).click();
+    await page.locator(tid(TID.fmSentCard), { hasText: "to erin" }).click();
+    await page.locator(tid(TID.fmSentResend)).click();
+    await expect(
+      page.locator(tid(TID.fmComposeSheet)).getByPlaceholder("alias or address"),
+    ).toHaveValue("erin-old");
     expect(errors).toEqual([]);
   });
 

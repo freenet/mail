@@ -1204,7 +1204,7 @@ test.describe("Import contact verify-check (#52)", () => {
     await save.click();
     await expect(row("bob-test").getByRole("alert")).toContainText("one of your identities");
     await input.fill("robert-test");
-    await save.click();
+    await input.press("Enter");
     await expect(row("robert-test")).toBeVisible();
     await expect(row("bob-test")).toHaveCount(0);
     await expect(input).toHaveCount(0);

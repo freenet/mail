@@ -1238,6 +1238,8 @@ fn ScrContacts() -> Element {
         })
         .collect();
 
+    let set_aside = address_book::contacts_set_aside();
+
     rsx! {
         if let Some(identity) = confirm_identity.filter(|_| *confirm_share.read()) {
             super::migration_view::ConfirmIdentityPrompt {
@@ -1278,12 +1280,12 @@ fn ScrContacts() -> Element {
                 }
                 div { class: "fm-contact-list",
                     ContactsSetAside {
-                        contacts: address_book::contacts_set_aside(),
+                        contacts: set_aside.clone(),
                         row_class: "fm-contact-row",
                         name_class: "fm-contact-name",
                         button_class: "fm-btn-secondary",
                     }
-                    if contacts.is_empty() {
+                    if contacts.is_empty() && (set_aside.is_empty() || !needle.is_empty()) {
                         div { style: "padding: 24px 16px; color: var(--ink3); text-align: center;",
                             if needle.is_empty() {
                                 "No contacts yet. Use Import… to paste a contact card."
