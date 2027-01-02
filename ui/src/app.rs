@@ -29,6 +29,7 @@ pub(crate) mod backup_token;
 // Offline builds keep contacts in memory only; they still compile this so
 // its tests run against the in-page delegate.
 #[cfg_attr(not(feature = "use-node"), allow(dead_code))]
+pub(crate) mod contact_rename;
 pub(crate) mod contact_store;
 pub(crate) mod identity_store;
 pub(crate) mod login;

@@ -150,7 +150,8 @@ re-asserts the folder state. In-session offline coverage is a separate, weaker r
 | Verify checkbox tick → badge flips to verified | auto | offline: `ticking the verify card flips the contact's badge to verified` |
 | Verify button promotes unverified contact in place (#87) | auto | offline: `Verify button promotes an unverified contact in place` |
 | `verify_on_send` blocks unverified-contact send (toast) | manual | Enable "Require known key to send" (off by default), import a contact without ticking verify, Send → expect "Recipient is not verified" toast, no Sent row |
-| Edit / delete contact | manual | Open Contacts, click row, edit label / description, save; delete and confirm gone |
+| Rename contact: on the identities page and in Settings, Contacts; the new name resolves in compose and the old one does not; a taken name is refused | auto | offline: `renames a contact in both contact lists`; unit: `cargo test -p freenet-email-ui --lib renam` (name clashes, refusals, and the name after a reload) |
+| Delete contact | auto | offline: `import contact card → appears in contacts section → compose accepts alias` (its last step) |
 | Self-card in Contacts (own identity) | manual | Confirm own identity surfaces in Contacts with "you" indicator (or absent — verify intended behavior) |
 | Contact import + reload + UpdateNotification stays sane (#198/#204) | auto | iso state: `sent mail stays in Sent, not Drafts, across a reload (#286, #204)` (imports, reloads, then sends; no panic and no unplaced update, but it does not show that a notification came); v0.2.x way, iso: `contact import + reload + UpdateNotification stays sane (#204)` |
 

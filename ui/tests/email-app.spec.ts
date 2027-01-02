@@ -1178,6 +1178,62 @@ test.describe("Import contact verify-check (#52)", () => {
       0,
     );
   });
+
+  // Two warnings tell the user to rename a contact "in Contacts", which is a
+  // list on the identities page and a screen in Settings.
+  test("renames a contact in both contact lists", async ({ page }) => {
+    await page.goto("/");
+    await waitForApp(page);
+    await page.locator('[data-testid="fm-contact-import"]').click();
+    const importModal = page.locator('[data-testid="fm-import-contact-modal"]');
+    await importModal.locator("textarea").fill("5kKKaNuU8RXkbZH1J1pzkRRJiGqYJqFFR5rsTBHpAk2y");
+    await importModal.locator('input[placeholder="e.g. Alice (work)"]').fill("bob-test");
+    await importModal.locator('[data-testid="fm-verify-check"]').click();
+    await page.locator('[data-testid="fm-import-submit"]').click();
+
+    const row = (name: string) =>
+      page.locator(`[data-testid="contact-row"][data-alias="${name}"]`);
+    const input = page.locator('[data-testid="fm-contact-rename-input"]');
+    const save = page.locator('[data-testid="fm-contact-rename-submit"]');
+    await row("bob-test").locator('[data-testid="fm-contact-rename"]').click();
+    await expect(input).toHaveValue("bob-test");
+    await expect(input).toHaveAccessibleName("New name for bob-test");
+
+    // A name that is taken is refused, and the editor stays open.
+    await input.fill("address1");
+    await save.click();
+    await expect(row("bob-test").getByRole("alert")).toContainText("one of your identities");
+    await input.fill("robert-test");
+    await save.click();
+    await expect(row("robert-test")).toBeVisible();
+    await expect(row("bob-test")).toHaveCount(0);
+    await expect(input).toHaveCount(0);
+    await expect(
+      row("robert-test").locator('[data-testid="contact-verify-badge"]'),
+    ).toContainText("✓");
+
+    // Settings, Contacts.
+    await selectIdentity(page, "address1");
+    await openNav(page);
+    await page.locator('[data-testid="fm-sidebar-contacts"]').click();
+    const listed = page.locator(".fm-contact-row .alias");
+    await expect(listed.filter({ hasText: "robert-test" })).toBeVisible();
+    await page.getByRole("button", { name: "Rename contact robert-test" }).click();
+    await input.fill("rob-test");
+    await save.click();
+    await expect(listed.filter({ hasText: "rob-test" })).toBeVisible();
+    await expect(listed.filter({ hasText: "robert-test" })).toHaveCount(0);
+    await closeSettings(page);
+
+    // Compose knows the contact by the new name only.
+    await openCompose(page);
+    const to = page.locator('[data-testid="fm-compose-sheet"] input[placeholder="alias or address"]');
+    await to.fill("rob-test");
+    const badge = page.locator('[data-testid="compose-recipient-badge-label"]');
+    await expect(badge).toContainText("verified");
+    await to.fill("bob-test");
+    await expect(badge).toHaveCount(0);
+  });
 });
 
 // Recovery key for the committed v2 JSON fixture's seeds. Pinned by the

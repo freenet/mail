@@ -181,6 +181,9 @@ pub(crate) const FM_CONTACT_IMPORT: &str = "fm-contact-import";
 pub(crate) const FM_IMPORT_CONTACT_MODAL: &str = "fm-import-contact-modal";
 pub(crate) const FM_IMPORT_FP: &str = "fm-import-fp";
 pub(crate) const FM_IMPORT_SUBMIT: &str = "fm-import-submit";
+pub(crate) const FM_CONTACT_RENAME: &str = "fm-contact-rename";
+pub(crate) const FM_CONTACT_RENAME_INPUT: &str = "fm-contact-rename-input";
+pub(crate) const FM_CONTACT_RENAME_SUBMIT: &str = "fm-contact-rename-submit";
 pub(crate) const FM_CONTACT_VERIFY: &str = "fm-contact-verify";
 pub(crate) const FM_VERIFY_CONTACT_MODAL: &str = "fm-verify-contact-modal";
 pub(crate) const FM_VERIFY_CONTACT_SUBMIT: &str = "fm-verify-contact-submit";
@@ -377,6 +380,9 @@ mod tests {
             ("fmSettingsShell", super::FM_SETTINGS_SHELL),
             ("fmSettingsBack", super::FM_SETTINGS_BACK),
             ("fmSettingsNavItem", super::FM_SETTINGS_NAV_ITEM),
+            ("fmContactRename", super::FM_CONTACT_RENAME),
+            ("fmContactRenameInput", super::FM_CONTACT_RENAME_INPUT),
+            ("fmContactRenameSubmit", super::FM_CONTACT_RENAME_SUBMIT),
             ("fmContactVerify", super::FM_CONTACT_VERIFY),
             ("fmVerifyContactModal", super::FM_VERIFY_CONTACT_MODAL),
             ("fmVerifyContactSubmit", super::FM_VERIFY_CONTACT_SUBMIT),

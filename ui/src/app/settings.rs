@@ -20,6 +20,7 @@ use freenet_mail_wire_v1::local_state::{
 
 use crate::app::User;
 use crate::app::address_book;
+use crate::app::contact_rename::{RenameContactForm, Renaming, rename_label};
 use crate::app::menu;
 use crate::local_state;
 use crate::testid;
@@ -1187,6 +1188,7 @@ fn ScrContacts() -> Element {
     // (dispatched via NodeAction::DeleteContact) both trigger a re-render.
     let ab_gen = use_context::<crate::app::AddressBookGen>();
     let mut search = use_signal(String::new);
+    let mut renaming = use_signal(|| None::<Renaming>);
 
     let mut import_contact_form = use_context::<Signal<crate::app::login::ImportContact>>();
     let mut share_contact_form = use_context::<Signal<crate::app::login::ShareContact>>();
@@ -1298,11 +1300,22 @@ fn ScrContacts() -> Element {
                             let trust_label = if c.verified { "verified" } else { "imported" };
                             let label = c.description.clone();
                             let alias_for_remove: String = alias.to_string();
+                            let editing = renaming.read().as_ref().is_some_and(|r| r.is_for(c));
+                            let rename_contact = c.clone();
                             rsx! {
                                 div { key: "{alias}", class: "fm-contact-row",
                                     span { class: "fm-contact-av", "aria-hidden": "true", "{initial}" }
                                     span { class: "fm-contact-name",
-                                        span { class: "alias", "{alias}" }
+                                        if editing {
+                                            RenameContactForm {
+                                                renaming,
+                                                input_class: "fm-input",
+                                                cancel_class: "fm-btn-secondary",
+                                                save_class: "fm-btn-primary",
+                                            }
+                                        } else {
+                                            span { class: "alias", "{alias}" }
+                                        }
                                         span { class: "fp", title: "{fp_full}", "{fp_short}" }
                                         if !label.is_empty() {
                                             span {
@@ -1312,6 +1325,17 @@ fn ScrContacts() -> Element {
                                         }
                                     }
                                     span { class: "fm-contact-trust {trust_class}", "{trust_label}" }
+                                    if !editing {
+                                        button {
+                                            r#type: "button",
+                                            class: "fm-btn-secondary",
+                                            style: "height: 26px; padding: 0 9px; font-size: 11px;",
+                                            "aria-label": rename_label(&alias),
+                                            "data-testid": crate::testid::FM_CONTACT_RENAME,
+                                            onclick: move |_| renaming.set(Some(Renaming::of(&rename_contact))),
+                                            "Rename"
+                                        }
+                                    }
                                     button {
                                         class: "fm-btn-secondary",
                                         style: "height: 26px; padding: 0 9px; font-size: 11px;",
