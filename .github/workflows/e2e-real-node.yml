@@ -10,8 +10,7 @@ on:
   push:
     tags:
       - 'v*'
-  # #204(D): run on every PR. Cost is a few cents a run on
-  # ubicloud-standard-8, and these are the only suites that exercise real
+  # #204(D): run on every PR. These are the only suites that exercise real
   # WebSocket / real AFT / real cross-peer UPDATE. The offline Playwright
   # suite catches UI regressions but cannot catch wire-level bugs like
   # #198 (UpdateNotification on contact's primed inbox) or
@@ -38,10 +37,10 @@ concurrency:
 
 jobs:
   e2e-real-node:
-    # ubicloud-standard-8 — full Freenet network + dx build + headed
-    # browser. The free tier's 2 cores struggle with the parallel build
-    # and frequently push the run past the timeout.
-    runs-on: ubicloud-standard-8
+    # The free runner (this repo is public, so it has 4 cores, not the 2
+    # that once pushed this job past its timeout). Not ubuntu-latest: the
+    # pinned Playwright cannot install Chromium on 26.04.
+    runs-on: ubuntu-24.04
     # Three suites, each with its own build. The inbox v2 one can wait 18 more
     # minutes for a wake-up before it fails.
     timeout-minutes: 75

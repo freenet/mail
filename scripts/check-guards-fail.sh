@@ -94,10 +94,14 @@ TIME_RUN=the_clock_renewals_and_a_bump_over_a_faulty_host_lose_and_double_nothin
 # two builds of the contract crate collide and the tests stop compiling, so the
 # delegate gets a target dir of its own.
 DELEGATE_TARGET="$ROOT/target/guards-cargo-delegate"
+# Runs the tests in NAMED, which `guard` sets to the ones that must fail, or
+# all of them when it is empty, as in the baseline. The full suite takes far
+# longer than the rebuild, and a guard looks at no result but the named ones.
+NAMED=()
 delegate_tests() {
     CARGO_TARGET_DIR="$DELEGATE_TARGET" \
     cargo test --manifest-path "$STAGE/delegates/mail-delegate/Cargo.toml" --features v1-transition \
-        -- --skip "$FAULT_RUN" --skip "$BLIND_RUN" --skip "$TIME_RUN"
+        -- --skip "$FAULT_RUN" --skip "$BLIND_RUN" --skip "$TIME_RUN" "${NAMED[@]}"
 }
 fault_tests() {
     CARGO_TARGET_DIR="$DELEGATE_TARGET" \
@@ -305,6 +309,10 @@ guard() { # name file old new expected command...
         mv "$file.orig" "$file"
         return
     fi
+    # A name that matches no test runs nothing and passes, which is reported
+    # as the guard passing: a renamed test cannot go unnoticed.
+    NAMED=()
+    case "$expected" in tests:*) IFS=, read -r -a NAMED <<< "${expected#tests:}" ;; esac
     if "$@" > "$STAGE/out" 2>&1; then
         echo "not ok - $name: the guard PASSED with the regression applied"
         failures=$((failures + 1))

@@ -9,7 +9,7 @@
 # - --config-dir per node so gw and peer never share a config.toml.
 #   freenet-core's ConfigArgs::build persists a config.toml on first run
 #   (containing secrets.transport_keypair = ...). On hosts where
-#   XDG_CONFIG_HOME is set (ubicloud runners), HOME override is bypassed
+#   XDG_CONFIG_HOME is set (CI runners), HOME override is bypassed
 #   for config resolution and both nodes resolve to the same dir, so the
 #   second node loads the first's transport keypair and fails its
 #   "same public key as self" check (#124).
