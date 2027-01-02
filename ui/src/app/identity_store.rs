@@ -1086,7 +1086,7 @@ pub(crate) async fn publish_or_recover(identity: Identity, backed_up: bool) {
     // Its v2 inbox, which mail to it needs, does not wait for the user to open
     // it: they may share the address and close the page.
     if identity.confirmed {
-        crate::v2::owner::start(addr);
+        crate::v2::owner::start_new(addr);
     }
     let Err(e) = publish(identity, backed_up).await else {
         return;

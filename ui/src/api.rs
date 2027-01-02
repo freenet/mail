@@ -1656,6 +1656,8 @@ mod identity_management {
     #[derive(Default)]
     pub(super) struct NewIdentity {
         pub identity: Option<Identity>,
+        /// The empty inbox the delegate signed for it, to PUT again.
+        pub inbox_state: Vec<u8>,
         pub created_inbox: bool,
         pub inbox_key: Option<ContractKey>,
         pub created_aft_rec: bool,
@@ -1687,12 +1689,244 @@ mod identity_management {
                 && self.identity.is_some()
                 && (!v1_send || (self.created_aft_gen && self.created_aft_rec))
         }
+
+        /// The contracts whose PUT the node has not answered.
+        fn unanswered_in(&self, v1_send: bool) -> Vec<ContractType> {
+            let inbox = (!self.created_inbox).then_some(ContractType::InboxContract);
+            let record = (v1_send && !self.created_aft_rec).then_some(ContractType::AFTContract);
+            inbox.into_iter().chain(record).collect()
+        }
+    }
+
+    /// How long each PUT of a new identity gets before the next one, and the
+    /// last one before the user is told. A node works on a PUT for 60 s, so one
+    /// sent sooner would only run beside the first.
+    const PUBLISH_WAITS_MS: [u32; 4] = [60_000, 60_000, 120_000, 120_000];
+
+    /// PUT one contract of a new identity and expect its answer. The first time
+    /// and every time after: a PUT of what the node already holds changes
+    /// nothing.
+    pub(super) async fn put(
+        client: &mut WebApiRequestClient,
+        identity: &Identity,
+        contract: ContractType,
+    ) -> Result<(), DynError> {
+        let (key, awaited) = match contract {
+            ContractType::InboxContract => {
+                let state = PENDING_CONFIRMATION.with(|pend| {
+                    pend.borrow()
+                        .get(&identity.ml_dsa_vk_bytes())
+                        .map(|new| new.inbox_state.clone())
+                });
+                let state = state.ok_or("this identity is not being created")?;
+                let key = inbox_management::create_contract(client, identity, state).await?;
+                note_put(identity, |new| new.inbox_key = Some(key));
+                (key, &inbox_management::CREATED_INBOX)
+            }
+            ContractType::AFTContract => {
+                let key = token_record_management::create_contract(client, identity).await?;
+                note_put(identity, |new| new.aft_rec = Some(key));
+                (key, &token_record_management::CREATED_AFT_RECORD)
+            }
+        };
+        // Once, however often it is sent: the first answer settles it.
+        awaited.with(|awaited| {
+            let mut awaited = awaited.borrow_mut();
+            if !awaited.iter().any(|(_, k)| *k == key) {
+                awaited.push((identity.alias.clone(), key));
+            }
+        });
+        Ok(())
+    }
+
+    /// A new identity's contracts were just PUT: see them through, in a task.
+    /// The node can drop a request without a word, and until the answer comes
+    /// the identity looks finished but its inbox is not followed.
+    pub(super) fn follow_up(client: WebApiRequestClient, identity: Identity) {
+        crate::app::identity_store::spawn_detached(async move {
+            let told = see_through(&identity, async |contract| {
+                crate::log::info(format!(
+                    "no answer yet about the {contract} of `{}`: publishing it again",
+                    identity.alias
+                ));
+                if let Err(e) = put(&mut client.clone(), &identity, contract).await {
+                    crate::log::error(format!("publishing the {contract} again: {e}"), None);
+                }
+            })
+            .await;
+            if let Some(text) = told {
+                crate::toast::push_toast_detached(text, crate::toast::ToastLevel::Warning);
+            }
+        });
+    }
+
+    /// Repeat (`ask`) each PUT of `identity` that stays unanswered. What to tell
+    /// the user if one still is at the end; nothing once the identity is deleted
+    /// ([`forget`]).
+    async fn see_through(
+        identity: &Identity,
+        mut ask: impl AsyncFnMut(ContractType),
+    ) -> Option<String> {
+        let vk = identity.ml_dsa_vk_bytes();
+        let unanswered = || {
+            PENDING_CONFIRMATION.with(|pend| {
+                pend.borrow()
+                    .get(&vk)
+                    .map(|new| new.unanswered_in(crate::v2::V1_SEND))
+                    .unwrap_or_default()
+            })
+        };
+        let done = ask_until_answered(
+            &PUBLISH_WAITS_MS,
+            || !unanswered().is_empty(),
+            async || {
+                for contract in unanswered() {
+                    ask(contract).await;
+                }
+            },
+        )
+        .await;
+        // It may have been renamed meanwhile.
+        let alias = Identity::by_addr(&identity.addr).map_or(identity.alias.clone(), |i| i.alias);
+        (!done).then(|| {
+            format!(
+                "Your Freenet node didn't confirm publishing the v0.2 inbox of `{alias}`, so mail sent from Freenet Mail 0.2 may not reach it. Reload the page to try again."
+            )
+        })
+    }
+
+    /// The identity at `addr` was deleted: its PUTs are not repeated, and a late
+    /// answer does not bring it back to the page.
+    pub(super) fn forget(addr: &freenet_mail_protocol::Addr) {
+        PENDING_CONFIRMATION.with(|pend| {
+            pend.borrow_mut()
+                .retain(|_, new| new.identity.as_ref().is_none_or(|i| i.addr != *addr));
+        });
     }
 
     #[cfg(test)]
     mod created_tests {
-        use super::NewIdentity;
-        use crate::app::{Identity, UserId};
+        use super::*;
+        use crate::app::UserId;
+        use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
+        use futures::executor::block_on;
+
+        /// A new identity as the `CreateContract` and `CreateIdentity` actions
+        /// leave it, its first PUT sent and unanswered, and the requests the
+        /// node was sent.
+        fn published(
+            seed: u8,
+        ) -> (
+            Identity,
+            WebApiRequestClient,
+            UnboundedReceiver<ClientRequest<'static>>,
+        ) {
+            let info = freenet_mail_protocol::IdentityInfo {
+                addr: freenet_mail_protocol::Addr([seed; 24]),
+                vk: vec![seed; 1952].into(),
+                ek: vec![seed; 1184].into(),
+                alias: format!("new-{seed}"),
+                description: String::new(),
+                confirmed: true,
+                generation: 1,
+            };
+            let identity = Identity::from_info(&info, UserId::new());
+            let (tx, requests) = futures::channel::mpsc::unbounded();
+            let (responses, _) = futures::channel::mpsc::unbounded();
+            let mut client = WebApiRequestClient::for_tests(tx, responses);
+            note_put(&identity, |new| {
+                new.identity = Some(identity.clone());
+                new.inbox_state = vec![seed; 3];
+            });
+            block_on(put(&mut client, &identity, ContractType::InboxContract)).unwrap();
+            (identity, client, requests)
+        }
+
+        /// The states PUT so far.
+        fn puts(requests: &mut UnboundedReceiver<ClientRequest<'static>>) -> Vec<Vec<u8>> {
+            std::iter::from_fn(|| requests.try_recv().ok())
+                .map(|request| match request {
+                    ClientRequest::ContractOp(ContractRequest::Put { state, .. }) => {
+                        state.as_ref().to_vec()
+                    }
+                    other => panic!("unexpected request {other:?}"),
+                })
+                .collect()
+        }
+
+        /// The node can drop a PUT without a word (freenet-core#5734). It is sent
+        /// again, the same state each time, and then the user is told.
+        #[test]
+        fn an_unanswered_put_is_repeated_and_then_told() {
+            let (identity, client, mut requests) = published(0xa1);
+            let told = block_on(see_through(&identity, async |contract| {
+                put(&mut client.clone(), &identity, contract).await.unwrap();
+            }));
+            assert!(told.unwrap().contains("`new-161`"));
+            let sent = puts(&mut requests);
+            assert_eq!(sent, vec![vec![0xa1; 3]; PUBLISH_WAITS_MS.len()]);
+            let key = crate::inbox::inbox_key_for(&identity.ml_dsa_vk()).unwrap();
+            let awaited = inbox_management::CREATED_INBOX
+                .with(|c| c.borrow().iter().filter(|(_, k)| *k == key).count());
+            assert_eq!(awaited, 1, "one answer settles every repeat");
+        }
+
+        #[test]
+        fn an_answered_put_is_not_repeated_and_nobody_is_told() {
+            let (identity, client, mut requests) = published(0xa2);
+            let told = block_on(see_through(&identity, async |contract| {
+                put(&mut client.clone(), &identity, contract).await.unwrap();
+                note_put(&identity, |new| new.created_inbox = true);
+            }));
+            assert_eq!(told, None);
+            assert_eq!(puts(&mut requests).len(), 2, "the first and one repeat");
+        }
+
+        /// Deleted while its PUT is unanswered: nothing is published for it any
+        /// more, and there is nothing to tell.
+        #[test]
+        fn a_deleted_identitys_put_is_not_repeated() {
+            let (identity, client, mut requests) = published(0xa3);
+            crate::api::forget_inbox_states(&identity.addr);
+            let told = block_on(see_through(&identity, async |contract| {
+                put(&mut client.clone(), &identity, contract).await.unwrap();
+            }));
+            assert_eq!(told, None);
+            assert_eq!(puts(&mut requests).len(), 1);
+        }
+
+        #[test]
+        fn the_token_record_is_awaited_only_to_send_the_v0_2_way() {
+            use ContractType::{AFTContract, InboxContract};
+            let mut new = NewIdentity::default();
+            assert_eq!(new.unanswered_in(false), [InboxContract]);
+            assert_eq!(new.unanswered_in(true), [InboxContract, AFTContract]);
+            new.created_inbox = true;
+            assert_eq!(new.unanswered_in(false), []);
+            assert_eq!(new.unanswered_in(true), [AFTContract]);
+        }
+
+        /// The node loop cannot run in a unit test, so its source is read,
+        /// without comments: creating an identity follows its PUTs up, and its
+        /// v2 inbox.
+        #[test]
+        fn creating_an_identity_follows_its_puts_up() {
+            let code = |source: &str| -> String {
+                source
+                    .lines()
+                    .map(|l| l.split("//").next().unwrap_or(""))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            let api = code(include_str!("api.rs"));
+            let arm = &api[api.rfind("NodeAction::CreateIdentity {").unwrap()..];
+            let arm = &arm[..arm.find("NodeAction::CreateContract {").unwrap()];
+            assert!(arm.contains("identity_management::follow_up(client, identity)"));
+            let store = code(include_str!("app/identity_store.rs"));
+            let publish = &store[store.find("fn publish_or_recover").unwrap()..];
+            let publish = &publish[..publish.find("\n}\n").unwrap()];
+            assert!(publish.contains("owner::start_new(addr)"));
+        }
 
         /// A release publishes only the inbox, so it must not wait for the
         /// token record and generator, which nothing sends.
@@ -1729,6 +1963,26 @@ mod identity_management {
     }
 }
 
+/// Wait for the answer to a request already sent, calling `ask` to send it again
+/// after each of `waits_ms` but the last. Whether `waiting` ended in time.
+#[cfg_attr(not(feature = "use-node"), allow(dead_code))]
+async fn ask_until_answered(
+    waits_ms: &[u32],
+    waiting: impl Fn() -> bool,
+    mut ask: impl AsyncFnMut(),
+) -> bool {
+    for (i, ms) in waits_ms.iter().enumerate() {
+        crate::mail_delegate::ops::pause_ms(*ms).await;
+        if !waiting() {
+            return true;
+        }
+        if i + 1 < waits_ms.len() {
+            ask().await;
+        }
+    }
+    false
+}
+
 /// The first load of a restored identity's inbox. A restore is often the first
 /// thing done on a new node, which may not have joined the network yet: the node
 /// then answers the GET with an error that names no contract, or not at all. So
@@ -1759,21 +2013,6 @@ mod restored_inbox {
         UNANSWERED.with(|u| u.borrow().contains(id))
     }
 
-    /// Wait for the answer to the GET already sent, calling `ask` for another
-    /// after each wait but the last. Whether `waiting` ended in time.
-    async fn ask_until_answered(waiting: impl Fn() -> bool, mut ask: impl AsyncFnMut()) -> bool {
-        for (i, ms) in WAITS_MS.into_iter().enumerate() {
-            crate::mail_delegate::ops::pause_ms(ms).await;
-            if !waiting() {
-                return true;
-            }
-            if i + 1 < WAITS_MS.len() {
-                ask().await;
-            }
-        }
-        false
-    }
-
     /// The GET for `identity`'s inbox was just sent: see it through, in a task.
     #[cfg(feature = "use-node")]
     pub(super) fn follow_up(client: super::WebApiRequestClient, identity: crate::app::Identity) {
@@ -1789,7 +2028,8 @@ mod restored_inbox {
         crate::app::identity_store::spawn_detached(async move {
             // Deleted meanwhile: nothing to load any more.
             let listed = || crate::app::Identity::by_addr(&identity.addr);
-            let done = ask_until_answered(
+            let done = super::ask_until_answered(
+                &WAITS_MS,
                 || unanswered(&id) && listed().is_some(),
                 async || {
                     crate::log::info(format!(
@@ -1826,7 +2066,8 @@ mod restored_inbox {
             let run = |answer_on: Option<usize>| {
                 UNANSWERED.with(|u| u.borrow_mut().insert(id));
                 let asked = Cell::new(0);
-                let done = futures::executor::block_on(ask_until_answered(
+                let done = futures::executor::block_on(crate::api::ask_until_answered(
+                    &WAITS_MS,
                     || unanswered(&id),
                     async || {
                         asked.set(asked.get() + 1);
@@ -1923,13 +2164,14 @@ thread_local! {
         RefCell::new(std::collections::HashSet::new());
 }
 
-/// Forget the inbox states seen, and the reclaim done, for a deleted
-/// identity, so a new identity at a reused address starts afresh.
+/// Forget the inbox states seen, the reclaim done and the PUTs unanswered for a
+/// deleted identity, so a new identity at a reused address starts afresh.
 #[cfg(feature = "use-node")]
 pub(crate) fn forget_inbox_states(addr: &freenet_mail_protocol::Addr) {
     SEEN_STATES.with(|s| s.borrow_mut().remove(addr));
     FLAGS_RECLAIMED.with(|r| r.borrow_mut().remove(addr));
     crate::migration::copies::forget(addr);
+    identity_management::forget(addr);
 }
 
 /// Where a whole inbox state came from.
@@ -2440,7 +2682,8 @@ pub(crate) async fn node_comms(
                     }
                 });
                 let identity = crate::app::login::Identity::set_alias(identity, inbox_key, user);
-                crate::inbox::InboxModel::set_contract_identity(inbox_key, identity);
+                crate::inbox::InboxModel::set_contract_identity(inbox_key, identity.clone());
+                identity_management::follow_up(client, identity);
                 // ALIASES is a thread_local RefCell, not a Signal: bump the
                 // controller so the row appears without a reload (#186).
                 login_controller.write().updated = true;
@@ -2450,46 +2693,20 @@ pub(crate) async fn node_comms(
                 contract_type,
                 identity,
                 inbox_state,
-            } => match contract_type {
-                ContractType::InboxContract => {
-                    crate::log::debug!("creating inbox contract for {alias}");
-                    match inbox_management::create_contract(&mut client, &identity, inbox_state)
-                        .await
-                    {
-                        Ok(key) => {
-                            identity_management::note_put(&identity, |new| {
-                                new.inbox_key = Some(key);
-                            });
-                            inbox_management::CREATED_INBOX.with(|k| {
-                                crate::log::debug!("waiting inbox contract for {alias}");
-                                k.borrow_mut().push((alias, key));
-                            });
-                        }
-                        Err(e) => crate::log::error(
-                            format!("{e}"),
-                            Some(TryNodeAction::CreateContract(contract_type)),
-                        ),
-                    }
+            } => {
+                crate::log::debug!("creating {contract_type} for {alias}");
+                if contract_type == ContractType::InboxContract {
+                    identity_management::note_put(&identity, |new| new.inbox_state = inbox_state);
                 }
-                ContractType::AFTContract => {
-                    crate::log::debug!("creating AFT record contract for {alias}");
-                    match token_record_management::create_contract(&mut client, &identity).await {
-                        Ok(key) => {
-                            identity_management::note_put(&identity, |new| {
-                                new.aft_rec = Some(key);
-                            });
-                            token_record_management::CREATED_AFT_RECORD.with(|k| {
-                                crate::log::debug!("waiting AFT record contract for {alias}");
-                                k.borrow_mut().push((alias, key));
-                            });
-                        }
-                        Err(e) => crate::log::error(
-                            format!("{e}"),
-                            Some(TryNodeAction::CreateContract(contract_type)),
-                        ),
-                    }
+                if let Err(e) =
+                    identity_management::put(&mut client, &identity, contract_type).await
+                {
+                    crate::log::error(
+                        format!("{e}"),
+                        Some(TryNodeAction::CreateContract(contract_type)),
+                    );
                 }
-            },
+            }
             NodeAction::CreateDelegate {
                 alias,
                 identity,

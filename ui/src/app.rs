@@ -147,7 +147,7 @@ pub(crate) enum NodeAction {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ContractType {
     InboxContract,
     AFTContract,
