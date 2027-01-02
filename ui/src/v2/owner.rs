@@ -135,9 +135,8 @@ pub(crate) fn start(addr: Addr) {
     crate::app::identity_store::spawn_detached(run(addr, generation));
 }
 
-/// How long a new identity's inbox may take before the user is told. Setting it
-/// up takes a search of the network and a PUT, each up to a minute on a node that
-/// has just joined.
+/// How long a new identity's inbox may take before the user is told: room for
+/// several requests, which get 30 s each (`net`'s `TIMEOUT_MS`).
 const NEW_INBOX_WAIT_MS: u32 = 180_000;
 
 /// [`start`] for an identity just created. The page shows it as finished at once,
@@ -149,9 +148,16 @@ pub(crate) fn start_new(addr: Addr) {
         return;
     };
     crate::app::identity_store::spawn_detached(async move {
-        if let Some(text) = not_set_up(addr, generation).await {
-            crate::toast::push_toast_detached(text, crate::toast::ToastLevel::Warning);
-        }
+        let Some(text) = not_set_up(addr, generation).await else {
+            return;
+        };
+        // It stays until it is no longer true or the user dismisses it.
+        let level = crate::toast::ToastLevel::Warning;
+        let Some(toast) = crate::toast::push_sticky_toast_detached(text, level) else {
+            return;
+        };
+        while not_set_up(addr, generation).await.is_some() {}
+        crate::toast::dismiss_toast_detached(toast);
     });
 }
 
@@ -165,7 +171,7 @@ async fn not_set_up(addr: Addr, generation: u64) -> Option<String> {
     }
     let alias = crate::app::Identity::by_addr(&addr)?.alias;
     Some(format!(
-        "The inbox of `{alias}` isn't set up on Freenet yet, so mail can't reach it. Mail keeps trying while this page is open."
+        "The inbox of `{alias}` isn't set up on Freenet yet, so mail may not reach it. Mail keeps trying while this page is open."
     ))
 }
 

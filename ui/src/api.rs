@@ -1744,7 +1744,7 @@ mod identity_management {
     /// the identity looks finished but its inbox is not followed.
     pub(super) fn follow_up(client: WebApiRequestClient, identity: Identity) {
         crate::app::identity_store::spawn_detached(async move {
-            let told = see_through(&identity, async |contract| {
+            let told = see_through(&identity, crate::v2::V1_SEND, async |contract| {
                 crate::log::info(format!(
                     "no answer yet about the {contract} of `{}`: publishing it again",
                     identity.alias
@@ -1755,7 +1755,9 @@ mod identity_management {
             })
             .await;
             if let Some(text) = told {
-                crate::toast::push_toast_detached(text, crate::toast::ToastLevel::Warning);
+                // Until dismissed: minutes after the creation, a toast that goes
+                // away by itself is easily missed.
+                crate::toast::push_sticky_toast_detached(text, crate::toast::ToastLevel::Warning);
             }
         });
     }
@@ -1765,6 +1767,7 @@ mod identity_management {
     /// ([`forget`]).
     async fn see_through(
         identity: &Identity,
+        v1_send: bool,
         mut ask: impl AsyncFnMut(ContractType),
     ) -> Option<String> {
         let vk = identity.ml_dsa_vk_bytes();
@@ -1772,7 +1775,7 @@ mod identity_management {
             PENDING_CONFIRMATION.with(|pend| {
                 pend.borrow()
                     .get(&vk)
-                    .map(|new| new.unanswered_in(crate::v2::V1_SEND))
+                    .map(|new| new.unanswered_in(v1_send))
                     .unwrap_or_default()
             })
         };
@@ -1789,8 +1792,13 @@ mod identity_management {
         // It may have been renamed meanwhile.
         let alias = Identity::by_addr(&identity.addr).map_or(identity.alias.clone(), |i| i.alias);
         (!done).then(|| {
+            let (what, effect) = if unanswered().contains(&ContractType::InboxContract) {
+                ("v0.2 inbox", "mail sent from Freenet Mail 0.2 may not reach it")
+            } else {
+                ("token record", "it may not be able to send mail to Freenet Mail 0.2")
+            };
             format!(
-                "Your Freenet node didn't confirm publishing the v0.2 inbox of `{alias}`, so mail sent from Freenet Mail 0.2 may not reach it. Reload the page to try again."
+                "Your Freenet node didn't confirm publishing the {what} of `{alias}`, so {effect}. Reload the page to try again."
             )
         })
     }
@@ -1859,10 +1867,10 @@ mod identity_management {
         #[test]
         fn an_unanswered_put_is_repeated_and_then_told() {
             let (identity, client, mut requests) = published(0xa1);
-            let told = block_on(see_through(&identity, async |contract| {
+            let told = block_on(see_through(&identity, false, async |contract| {
                 put(&mut client.clone(), &identity, contract).await.unwrap();
             }));
-            assert!(told.unwrap().contains("`new-161`"));
+            assert!(told.unwrap().contains("the v0.2 inbox of `new-161`"));
             let sent = puts(&mut requests);
             assert_eq!(sent, vec![vec![0xa1; 3]; PUBLISH_WAITS_MS.len()]);
             let key = crate::inbox::inbox_key_for(&identity.ml_dsa_vk()).unwrap();
@@ -1874,12 +1882,29 @@ mod identity_management {
         #[test]
         fn an_answered_put_is_not_repeated_and_nobody_is_told() {
             let (identity, client, mut requests) = published(0xa2);
-            let told = block_on(see_through(&identity, async |contract| {
+            let told = block_on(see_through(&identity, false, async |contract| {
                 put(&mut client.clone(), &identity, contract).await.unwrap();
                 note_put(&identity, |new| new.created_inbox = true);
             }));
             assert_eq!(told, None);
             assert_eq!(puts(&mut requests).len(), 2, "the first and one repeat");
+        }
+
+        /// To send the v0.2 way the token record is needed too: it is repeated
+        /// by itself once the inbox is answered, and the user is told which.
+        #[test]
+        fn an_unanswered_token_record_is_repeated_and_named() {
+            let (identity, client, mut requests) = published(0xa4);
+            let told = block_on(see_through(&identity, true, async |contract| {
+                put(&mut client.clone(), &identity, contract).await.unwrap();
+                note_put(&identity, |new| new.created_inbox = true);
+            }));
+            assert!(told.unwrap().contains("the token record of `new-164`"));
+            let (inbox, record): (Vec<_>, Vec<_>) = puts(&mut requests)
+                .into_iter()
+                .partition(|state| *state == [0xa4; 3]);
+            assert_eq!(inbox.len(), 2, "the first and one repeat");
+            assert_eq!(record.len(), PUBLISH_WAITS_MS.len() - 1);
         }
 
         /// Deleted while its PUT is unanswered: nothing is published for it any
@@ -1888,7 +1913,7 @@ mod identity_management {
         fn a_deleted_identitys_put_is_not_repeated() {
             let (identity, client, mut requests) = published(0xa3);
             crate::api::forget_inbox_states(&identity.addr);
-            let told = block_on(see_through(&identity, async |contract| {
+            let told = block_on(see_through(&identity, false, async |contract| {
                 put(&mut client.clone(), &identity, contract).await.unwrap();
             }));
             assert_eq!(told, None);
