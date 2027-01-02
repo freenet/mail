@@ -864,6 +864,15 @@ repeated (`api::restored_inbox`), then the user is told to reload. NotFound does
 not prove "none" either (the node also sends it when its search timed out),
 which is why the self-heal's inbox must give way to an old one.
 
+**Publishing a new identity** (`identity_store::publish_or_recover`): the page
+lists it before the node has answered anything, and a node can drop a request
+without a word, so a missing answer to a PUT is followed up. The v0.2.x inbox (and
+the token record, with `v1-transition`) is PUT again by
+`api::identity_management::follow_up`, then the user is told. The v2 inbox has its
+own start loop, which never gives up; `v2::owner::start_new` tells the user when
+that inbox is still not there after three minutes. Deleting the identity ends both.
+Not followed up: the token generator's registration (`v1-transition` only).
+
 **AFT contract migration (#251 improvement 3)**: same shape applied
 to the AFT token-allocation-record contract. `MigrationMarkers` carries
 `aft_record_wasm_hash` + `pending_aft_migration_from`;

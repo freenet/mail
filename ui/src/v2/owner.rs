@@ -101,14 +101,22 @@ pub(crate) fn status(addr: &Addr) -> Status {
 /// the user tries again.
 const READY_WAIT_MS: u32 = 60_000;
 
-/// Wait until the start loop of `addr` has its inbox on the network.
-pub(crate) async fn wait_ready(addr: &Addr) -> Result<(), String> {
+/// Whether the start loop of `addr` has its inbox on the network within `ms`.
+async fn ready_within(addr: &Addr, ms: u32) -> bool {
     const STEP_MS: u32 = 200;
-    for _ in 0..READY_WAIT_MS / STEP_MS {
+    for _ in 0..ms / STEP_MS {
         if status(addr).ready {
-            return Ok(());
+            return true;
         }
         ops::pause_ms(STEP_MS).await;
+    }
+    status(addr).ready
+}
+
+/// Wait until the start loop of `addr` has its inbox on the network.
+pub(crate) async fn wait_ready(addr: &Addr) -> Result<(), String> {
+    if ready_within(addr, READY_WAIT_MS).await {
+        return Ok(());
     }
     Err(
         "This identity is confirmed, but its inbox is not set up yet. \
@@ -125,6 +133,46 @@ pub(crate) fn start(addr: Addr) {
         return;
     };
     crate::app::identity_store::spawn_detached(run(addr, generation));
+}
+
+/// How long a new identity's inbox may take before the user is told: room for
+/// several requests, which get 30 s each (`net`'s `TIMEOUT_MS`).
+const NEW_INBOX_WAIT_MS: u32 = 180_000;
+
+/// [`start`] for an identity just created. The page shows it as finished at once,
+/// so the user is told if its inbox is still not there after a while: the start
+/// loop tries again by itself, but says so only in Settings.
+pub(crate) fn start_new(addr: Addr) {
+    start(addr);
+    let Some(generation) = STARTED.with(|s| s.borrow().get(&addr).copied()) else {
+        return;
+    };
+    crate::app::identity_store::spawn_detached(async move {
+        let Some(text) = not_set_up(addr, generation).await else {
+            return;
+        };
+        // It stays until it is no longer true or the user dismisses it.
+        let level = crate::toast::ToastLevel::Warning;
+        let Some(toast) = crate::toast::push_sticky_toast_detached(text, level) else {
+            return;
+        };
+        while not_set_up(addr, generation).await.is_some() {}
+        crate::toast::dismiss_toast_detached(toast);
+    });
+}
+
+/// What to tell the user if the start loop of `generation` still has no inbox
+/// for `addr` after [`NEW_INBOX_WAIT_MS`]. Nothing if the identity was deleted.
+async fn not_set_up(addr: Addr, generation: u64) -> Option<String> {
+    if ready_within(&addr, NEW_INBOX_WAIT_MS).await
+        || checkpoint(addr, Some(generation), "waited for").is_err()
+    {
+        return None;
+    }
+    let alias = crate::app::Identity::by_addr(&addr)?.alias;
+    Some(format!(
+        "The inbox of `{alias}` isn't set up on Freenet yet, so mail may not reach it. Mail keeps trying while this page is open."
+    ))
 }
 
 #[cfg(all(test, not(feature = "use-node")))]
@@ -973,6 +1021,26 @@ mod tests {
             .unwrap()
             .is_some()
             || on_network != Got::Missing
+    }
+
+    /// The page shows a new identity as finished at once, so an inbox that is
+    /// still not on the network after a while is told, and only then.
+    #[cfg(all(feature = "local-delegate", not(feature = "use-node")))]
+    #[test]
+    fn the_user_is_told_when_a_new_identitys_inbox_is_not_set_up() {
+        use futures::executor::block_on;
+        let (info, _) =
+            block_on(ops::create_identity("v2-not-set-up".into(), String::new())).unwrap();
+        let a = info.addr;
+        let identity = crate::app::Identity::from_info(&info, crate::app::UserId::new());
+        crate::app::Identity::register_live_for_test(identity);
+        let generation = begin(a).unwrap();
+        let told = block_on(not_set_up(a, generation)).expect("nothing set it up");
+        assert!(told.contains("`v2-not-set-up`"), "{told}");
+        block_on(run(a, generation));
+        assert_eq!(block_on(not_set_up(a, generation)), None, "it is ready");
+        forget(a);
+        assert_eq!(block_on(not_set_up(a, generation)), None, "it is deleted");
     }
 
     /// P2: an identity deleted while its start loop waits stops the loop at
